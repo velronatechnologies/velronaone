@@ -1,0 +1,1210 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useState } from "react";
+
+type Party = {
+  id: string;
+  name: string;
+  kind: "customer" | "vendor";
+  email: string | null;
+  phone_e164?: string | null;
+  whatsapp_opt_in_at?: string | null;
+};
+type Account = { id: string; code: string; name: string; type: string };
+type Invoice = {
+  id: string;
+  number: string;
+  customer: string;
+  status: "draft" | "issued" | "paid";
+  currency: string;
+  total_minor: string;
+  paid_minor: string;
+  due_at: string;
+};
+type Detail = Invoice & {
+  customer_phone_e164: string | null;
+  customer_whatsapp_opt_in_at: string | null;
+  lines: { description: string; quantity: number; unit_price_minor: string }[];
+  payments: { id: string; amount_minor: string; reference: string }[];
+  whatsappMessages: WhatsAppHistory[];
+};
+type WhatsAppHistory = { id: string; message_type: "invoice" | "reminder" | "receipt"; status: "sent" | "failed"; error_code: string | null; created_at: string };
+type Tab = "overview" | "invoices" | "customers" | "accounts";
+const moduleTabs: { key: Tab; label: string }[] = [
+  { key: "overview", label: "Dashboard" },
+  { key: "invoices", label: "Orders" },
+  { key: "customers", label: "Inventory" },
+  { key: "accounts", label: "Reports" },
+];
+
+function money(minor: string | number, currency = "USD") {
+  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(
+    Number(minor) / 100,
+  );
+}
+function totalsByCurrency(
+  invoices: Invoice[],
+  amount: (invoice: Invoice) => number,
+) {
+  const totals = new Map<string, number>();
+  for (const invoice of invoices)
+    totals.set(
+      invoice.currency,
+      (totals.get(invoice.currency) || 0) + amount(invoice),
+    );
+  return (
+    [...totals]
+      .map(([currency, minor]) => money(minor, currency))
+      .join(" · ") || money(0)
+  );
+}
+function field(form: FormData, name: string) {
+  return String(form.get(name) || "").trim();
+}
+
+export default function Home() {
+  const [token, setToken] = useState("");
+  const [ready, setReady] = useState(false);
+  const [tab, setTab] = useState<Tab>("overview");
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [parties, setParties] = useState<Party[]>([]);
+  const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [selected, setSelected] = useState<Detail | null>(null);
+  const [whatsAppMissing, setWhatsAppMissing] = useState<string[]>([]);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+
+  useEffect(() => {
+    setToken(localStorage.getItem("velrona_token") || "");
+    setReady(true);
+  }, []);
+
+  const api = useCallback(
+    async <T,>(
+      path: string,
+      method = "GET",
+      body?: object,
+      accessToken = token,
+    ): Promise<T> => {
+      const response = await fetch(`/api${path}`, {
+        method,
+        headers: {
+          ...(body ? { "content-type": "application/json" } : {}),
+          ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        cache: "no-store",
+      });
+      const data = await response.json();
+      if (!response.ok)
+        throw new Error(
+          Array.isArray(data.message)
+            ? data.message.join(", ")
+            : data.message || `Request failed (${response.status})`,
+        );
+      return data as T;
+    },
+    [token],
+  );
+
+  const refresh = useCallback(async () => {
+    if (!token) return;
+    const [nextAccounts, nextParties, nextInvoices, whatsAppStatus] = await Promise.all([
+      api<Account[]>("/finance/accounts"),
+      api<Party[]>("/parties"),
+      api<Invoice[]>("/finance/invoices"),
+      api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
+    ]);
+    setAccounts(nextAccounts);
+    setParties(nextParties);
+    setInvoices(nextInvoices);
+    setWhatsAppMissing(whatsAppStatus.missing);
+  }, [api, token]);
+
+  useEffect(() => {
+    if (ready && token) refresh().catch((error) => setMessage(error.message));
+  }, [ready, token, refresh]);
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    setMessage("");
+    try {
+      await action();
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "Something went wrong",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  function signOut() {
+    localStorage.removeItem("velrona_token");
+    setToken("");
+    setSelected(null);
+    setMessage("");
+  }
+
+  function authenticate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const result = await api<{ token: string }>(
+        authMode === "register" ? "/auth/register" : "/auth/login",
+        "POST",
+        {
+          ...(authMode === "register"
+            ? { organizationName: field(data, "organizationName") }
+            : {}),
+          email: field(data, "email"),
+          password: field(data, "password"),
+        },
+        "",
+      );
+      localStorage.setItem("velrona_token", result.token);
+      setToken(result.token);
+      form.reset();
+    });
+  }
+  function createParty(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const created = await api<Party>("/parties", "POST", {
+        kind: "customer",
+        name: field(data, "name"),
+        email: field(data, "email") || undefined,
+      });
+      const phone = field(data, "phone");
+      if (phone && data.get("whatsappOptIn") === "on") {
+        await api(`/parties/${created.id}/whatsapp-consent`, "POST", { phoneE164: phone, optedIn: true });
+      }
+      await refresh();
+      form.reset();
+      setMessage("Customer added.");
+    });
+  }
+  function createAccount(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      await api("/finance/accounts", "POST", {
+        code: field(data, "code"),
+        name: field(data, "name"),
+        type: field(data, "type"),
+      });
+      await refresh();
+      form.reset();
+      setMessage("Account added.");
+    });
+  }
+  function createInvoice(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const quantity = Number(field(data, "quantity"));
+      const price = Number(field(data, "price"));
+      if (
+        !Number.isInteger(quantity) ||
+        quantity < 1 ||
+        !Number.isFinite(price) ||
+        price <= 0 ||
+        Math.round(price * 100) !== price * 100
+      )
+        throw new Error(
+          "Enter a positive quantity and price with at most two decimals.",
+        );
+      const created = await api<{ id: string }>("/finance/invoices", "POST", {
+        customerId: field(data, "customerId"),
+        number: field(data, "number"),
+        currency: field(data, "currency"),
+        dueAt: field(data, "dueAt"),
+        lines: [
+          {
+            description: field(data, "description"),
+            quantity,
+            unitPriceMinor: Math.round(price * 100),
+          },
+        ],
+      });
+      await refresh();
+      await openInvoice(created.id);
+      form.reset();
+      setMessage("Draft invoice created.");
+    });
+  }
+  async function openInvoice(id: string) {
+    const [invoice, whatsappMessages] = await Promise.all([
+      api<Omit<Detail, "whatsappMessages">>(`/finance/invoices/${id}`),
+      api<WhatsAppHistory[]>(`/finance/invoices/${id}/whatsapp`).catch(() => []),
+    ]);
+    setSelected({ ...invoice, whatsappMessages });
+  }
+  function issueInvoice(id: string) {
+    void run(async () => {
+      await api(`/finance/invoices/${id}/issue`, "POST");
+      await refresh();
+      await openInvoice(id);
+      setMessage("Invoice issued.");
+    });
+  }
+  function sendWhatsApp(id: string, type: "invoice" | "reminder" | "receipt", paymentId?: string) {
+    void run(async () => {
+      await api(`/finance/invoices/${id}/whatsapp/${type}`, "POST", paymentId ? { paymentId } : {});
+      await refresh(); await openInvoice(id); setMessage(`WhatsApp ${type} message accepted by Meta. Delivery status updates require webhooks.`);
+    });
+  }
+  function recordPayment(event: FormEvent<HTMLFormElement>, id: string) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const amount = Number(field(data, "amount"));
+      if (
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        Math.round(amount * 100) !== amount * 100
+      )
+        throw new Error("Enter a positive amount with at most two decimals.");
+      await api(`/finance/invoices/${id}/payments`, "POST", {
+        amountMinor: Math.round(amount * 100),
+        reference: field(data, "reference"),
+      });
+      await refresh();
+      await openInvoice(id);
+      form.reset();
+      setMessage("Payment recorded.");
+    });
+  }
+
+  if (!ready) return <main className="loading">Loading Velrona One…</main>;
+  if (!token)
+    return (
+      <main className="auth-page">
+        <div className="auth-brand">
+          <div className="brand-mark">
+            <img src="/velrona-mark.png" alt="Velrona" />
+          </div>
+          <p className="eyebrow">VELRONA GROUP</p>
+          <h1>
+            One place to run
+            <br />
+            <em>your business.</em>
+          </h1>
+          <p>Welcome to Velrona One, your unified ERP workspace.</p>
+          <div className="auth-decoration">
+            <span>Finance</span>
+            <span>Inventory</span>
+            <span>CRM</span>
+            <span>People</span>
+          </div>
+        </div>
+        <section className="auth-card">
+          <div className="brand-mobile">Velrona One</div>
+          <p className="eyebrow">GET STARTED</p>
+          <h2>
+            {authMode === "register" ? "Create your workspace" : "Welcome back"}
+          </h2>
+          <p className="muted">
+            {authMode === "register"
+              ? "Start your 30 day trial and set up your finance workspace."
+              : "Sign in to continue managing your business."}
+          </p>
+          <form onSubmit={authenticate}>
+            {authMode === "register" && (
+              <label>
+                Organization name
+                <input
+                  name="organizationName"
+                  placeholder="Your business name"
+                  required
+                />
+              </label>
+            )}
+            <label>
+              Work email
+              <input
+                name="email"
+                type="email"
+                placeholder="you@company.com"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                name="password"
+                type="password"
+                minLength={authMode === "register" ? 12 : 1}
+                placeholder="At least 12 characters"
+                required
+              />
+            </label>
+            <button className="primary wide" disabled={busy}>
+              {authMode === "register" ? "Create workspace" : "Sign in"}{" "}
+              <span>→</span>
+            </button>
+          </form>
+          {message && <div className="notice error">{message}</div>}
+          <p className="switch">
+            {authMode === "register"
+              ? "Already have a workspace?"
+              : "New to Velrona One?"}{" "}
+            <button
+              onClick={() => {
+                setAuthMode(authMode === "register" ? "login" : "register");
+                setMessage("");
+              }}
+            >
+              {authMode === "register" ? "Sign in" : "Create one"}
+            </button>
+          </p>
+        </section>
+      </main>
+    );
+
+  const outstanding = totalsByCurrency(
+    invoices,
+    (invoice) => Number(invoice.total_minor) - Number(invoice.paid_minor),
+  );
+  const paid = totalsByCurrency(invoices, (invoice) =>
+    Number(invoice.paid_minor),
+  );
+  const customerCount = parties.filter((p) => p.kind === "customer").length;
+  const nav = moduleTabs;
+  const pendingCount = invoices.filter(
+    (invoice) => invoice.status === "issued",
+  ).length;
+  const paidCount = invoices.filter(
+    (invoice) => invoice.status === "paid",
+  ).length;
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="sidebar-brand">
+          <div className="brand-mark small">
+            <img src="/velrona-mark.png" alt="Velrona" />
+          </div>
+          <div>
+            Velrona <strong>One</strong>
+            <span>ERP WORKSPACE</span>
+          </div>
+        </div>
+        <div className="nav-caption">WORKSPACE</div>
+        <nav>
+          {nav.map((item) => (
+            <button
+              key={item.key}
+              className={tab === item.key ? "active" : ""}
+              onClick={() => {
+                setTab(item.key);
+                setSelected(null);
+                setMessage("");
+              }}
+            >
+              <span className="nav-icon">
+                <NavIcon kind={item.key} />
+              </span>
+              {item.label}
+              {tab === item.key && <span className="active-arrow">›</span>}
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <div className="plan-card">
+            <span className="plan-dot" /> Trial workspace{" "}
+            <small>Finance module is ready</small>
+          </div>
+          <button className="signout" onClick={signOut}>
+            ↪ <span>Sign out</span>
+          </button>
+        </div>
+      </aside>
+      <div className="main-wrap">
+        <header className="topbar">
+          <div className="searchbar">
+            <span>⌕</span>
+            <input
+              aria-label="Search workspace"
+              placeholder="Search invoices, customers, accounts…"
+            />
+          </div>
+          <div className="topbar-right">
+            <span className="status">
+              <span /> All systems operational
+            </span>
+            <div className="avatar">VO</div>
+          </div>
+        </header>
+        <main className="content">
+          <div className="page-heading">
+            <div>
+              <p className="eyebrow">VELRONA ONE · WORKSPACE</p>
+              <h1>
+                {tab === "overview"
+                  ? "Dashboard"
+                  : nav.find((item) => item.key === tab)?.label}
+              </h1>
+              <p className="muted">
+                {tab === "overview"
+                  ? "A clear view of your finance operations today."
+                  : tab === "invoices"
+                    ? "Create invoices and keep payments on track."
+                    : tab === "customers"
+                      ? "Manage the people and businesses you bill."
+                      : "Organize your chart of accounts."}
+              </p>
+            </div>
+            <div className="heading-actions">
+              <span className="date-chip">
+                {new Date().toLocaleDateString("en-US", {
+                  month: "long",
+                  day: "numeric",
+                  year: "numeric",
+                })}
+              </span>
+            </div>
+          </div>
+          {message && (
+            <div
+              className={`notice ${message.toLowerCase().includes("added") || message.toLowerCase().includes("created") || message.toLowerCase().includes("issued") || message.toLowerCase().includes("recorded") ? "success" : "error"}`}
+            >
+              {message}
+              <button onClick={() => setMessage("")}>×</button>
+            </div>
+          )}
+          {tab === "overview" && (
+            <>
+              <div className="stats-grid">
+                <div className="stat-card">
+                  <div className="stat-label">
+                    OUTSTANDING <span>↗</span>
+                  </div>
+                  <strong>{outstanding}</strong>
+                  <small>Open invoice balance</small>
+                  <div className="stat-rule">
+                    <i
+                      style={{
+                        width: `${Math.min(100, invoices.length * 12)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-label">
+                    ISSUED INVOICES <span>▤</span>
+                  </div>
+                  <strong>{pendingCount}</strong>
+                  <small>Awaiting full payment</small>
+                  <div className="stat-rule">
+                    <i
+                      style={{ width: `${Math.min(100, pendingCount * 16)}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-label">
+                    PAYMENTS RECEIVED <span>↙</span>
+                  </div>
+                  <strong>{paid}</strong>
+                  <small>Recorded across {paidCount} invoices</small>
+                  <div className="stat-rule">
+                    <i style={{ width: `${Math.min(100, paidCount * 16)}%` }} />
+                  </div>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-label">
+                    CUSTOMERS <span>◉</span>
+                  </div>
+                  <strong>{customerCount}</strong>
+                  <small>Active billing contacts</small>
+                  <div className="stat-rule">
+                    <i
+                      style={{ width: `${Math.min(100, customerCount * 16)}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="dashboard-mid">
+                <section className="panel usage-panel">
+                  <div className="panel-heading">
+                    <h2>Invoice overview</h2>
+                    <span className="muted">Current status</span>
+                  </div>
+                  <div className="donut-wrap">
+                    <div
+                      className="donut"
+                      style={{
+                        background: `conic-gradient(#172033 ${invoices.length ? (paidCount / invoices.length) * 360 : 0}deg, #aeb4c5 0deg ${invoices.length ? ((paidCount + pendingCount) / invoices.length) * 360 : 150}deg, #e4e6eb 0deg)`,
+                      }}
+                    >
+                      <div />
+                    </div>
+                    <div className="donut-legend">
+                      <p>
+                        <i className="dot paid-dot" />
+                        Paid <strong>{paidCount} invoices</strong>
+                      </p>
+                      <p>
+                        <i className="dot issued-dot" />
+                        Issued <strong>{pendingCount} invoices</strong>
+                      </p>
+                      <p>
+                        <i className="dot draft-dot" />
+                        Draft{" "}
+                        <strong>
+                          {
+                            invoices.filter(
+                              (invoice) => invoice.status === "draft",
+                            ).length
+                          }{" "}
+                          invoices
+                        </strong>
+                      </p>
+                    </div>
+                  </div>
+                </section>
+                <section className="panel tracking-panel">
+                  <div className="panel-heading">
+                    <h2>Recent activity</h2>
+                    <button
+                      className="text-button"
+                      onClick={() => setTab("invoices")}
+                    >
+                      View all →
+                    </button>
+                  </div>
+                  <InvoiceTable
+                    invoices={invoices.slice(0, 5)}
+                    onOpen={(id) => void openInvoice(id)}
+                  />
+                </section>
+              </div>
+              <div className="dashboard-bottom">
+                <section className="panel">
+                  <div className="panel-heading">
+                    <h2>Active invoices</h2>
+                    <button
+                      className="text-button"
+                      onClick={() => setTab("invoices")}
+                    >
+                      Manage →
+                    </button>
+                  </div>
+                  <InvoiceTable
+                    invoices={invoices
+                      .filter((invoice) => invoice.status !== "paid")
+                      .slice(0, 4)}
+                    onOpen={(id) => void openInvoice(id)}
+                  />
+                </section>
+                <section className="panel inventory-card">
+                  <div className="panel-heading">
+                    <h2>Finance activity</h2>
+                    <span className="muted">Invoice totals</span>
+                  </div>
+                  <div className="mini-chart">
+                    <div className="chart-y">
+                      <span>100</span>
+                      <span>75</span>
+                      <span>50</span>
+                      <span>25</span>
+                      <span>0</span>
+                    </div>
+                    <svg
+                      viewBox="0 0 320 130"
+                      preserveAspectRatio="none"
+                      role="img"
+                      aria-label="Invoice activity illustration"
+                    >
+                      <defs>
+                        <linearGradient
+                          id="chartFill"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="0"
+                            stopColor="#8b91a5"
+                            stopOpacity=".85"
+                          />
+                          <stop
+                            offset="1"
+                            stopColor="#dfe2e8"
+                            stopOpacity=".45"
+                          />
+                        </linearGradient>
+                      </defs>
+                      <path
+                        d="M0 110 C22 100 29 68 50 76 S77 99 96 60 S124 87 146 50 S177 81 196 39 S223 76 247 55 S275 80 295 45 S310 61 320 36 L320 130 L0 130Z"
+                        fill="url(#chartFill)"
+                      />
+                      <path
+                        d="M0 110 C22 100 29 68 50 76 S77 99 96 60 S124 87 146 50 S177 81 196 39 S223 76 247 55 S275 80 295 45 S310 61 320 36"
+                        fill="none"
+                        stroke="#172033"
+                        strokeWidth="2"
+                      />
+                    </svg>
+                  </div>
+                  <div className="chart-x">
+                    <span>Mon</span>
+                    <span>Tue</span>
+                    <span>Wed</span>
+                    <span>Thu</span>
+                    <span>Fri</span>
+                    <span>Sat</span>
+                    <span>Sun</span>
+                  </div>
+                </section>
+              </div>
+            </>
+          )}
+          {tab === "invoices" && (
+            <>
+              <div className="two-column">
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>New invoice</h2>
+                      <p className="muted">Start with one line item</p>
+                    </div>
+                    <span className="panel-icon">＋</span>
+                  </div>
+                  <form onSubmit={createInvoice} className="form-grid">
+                    <label>
+                      Customer
+                      <select name="customerId" required defaultValue="">
+                        <option value="" disabled>
+                          Select a customer
+                        </option>
+                        {parties
+                          .filter((p) => p.kind === "customer")
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label>
+                      Invoice number
+                      <input name="number" placeholder="INV-001" required />
+                    </label>
+                    <label>
+                      Currency
+                      <select name="currency" defaultValue="USD">
+                        <option>USD</option>
+                        <option>INR</option>
+                        <option>EUR</option>
+                        <option>GBP</option>
+                      </select>
+                    </label>
+                    <label>
+                      Due date
+                      <input name="dueAt" type="date" required />
+                    </label>
+                    <label className="full">
+                      Description
+                      <input
+                        name="description"
+                        placeholder="Service or product"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Quantity
+                      <input
+                        name="quantity"
+                        type="number"
+                        min="1"
+                        defaultValue="1"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Unit price
+                      <input
+                        name="price"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        placeholder="0.00"
+                        required
+                      />
+                    </label>
+                    <button
+                      className="primary full"
+                      disabled={busy || customerCount === 0}
+                    >
+                      Create draft invoice →
+                    </button>
+                    {customerCount === 0 && (
+                      <p className="hint full">
+                        Add a customer before creating an invoice.
+                      </p>
+                    )}
+                  </form>
+                </section>
+                <section className="panel insight">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Invoice workflow</h2>
+                      <p className="muted">From draft to paid</p>
+                    </div>
+                  </div>
+                  <div className="steps">
+                    <div>
+                      <span>1</span>
+                      <div>
+                        <strong>Create a draft</strong>
+                        <p>Add your customer, due date, and line item.</p>
+                      </div>
+                    </div>
+                    <div>
+                      <span>2</span>
+                      <div>
+                        <strong>Issue the invoice</strong>
+                        <p>Confirm the amount before recording payments.</p>
+                      </div>
+                    </div>
+                    <div>
+                      <span>3</span>
+                      <div>
+                        <strong>Record payments</strong>
+                        <p>Track partial payments until the balance is zero.</p>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+              <div className="section-heading">
+                <div>
+                  <h2>All invoices</h2>
+                  <p className="muted">
+                    {invoices.length} invoices in this workspace
+                  </p>
+                </div>
+              </div>
+              <InvoiceTable
+                invoices={invoices}
+                onOpen={(id) => void openInvoice(id)}
+              />
+            </>
+          )}
+          {tab === "customers" && (
+            <>
+              <div className="two-column">
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Add customer</h2>
+                      <p className="muted">
+                        Keep your billing contacts together
+                      </p>
+                    </div>
+                    <span className="panel-icon">＋</span>
+                  </div>
+                  <form onSubmit={createParty} className="stack-form">
+                    <label>
+                      Customer name
+                      <input
+                        name="name"
+                        placeholder="Business or person"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Email address <small>optional</small>
+                      <input
+                        name="email"
+                        type="email"
+                        placeholder="billing@company.com"
+                      />
+                    </label>
+                    <label>WhatsApp number <small>include country code, e.g. +14155552671</small><input name="phone" type="tel" placeholder="+14155552671" pattern="\+[1-9][0-9]{7,14}" /></label>
+                    <label className="consent-check"><input name="whatsappOptIn" type="checkbox" />Customer has agreed to WhatsApp messages</label>
+                    <button className="primary" disabled={busy}>
+                      Add customer →
+                    </button>
+                  </form>
+                </section>
+                <section className="panel insight">
+                  <div className="panel-heading">
+                    <h2>Customer directory</h2>
+                  </div>
+                  <p className="muted">
+                    Customers are shared core records, available to finance and
+                    future Velrona One modules.
+                  </p>
+                  <div className="insight-number">
+                    {customerCount}
+                    <span>customers</span>
+                  </div>
+                </section>
+              </div>
+              <div className="section-heading">
+                <h2>All customers</h2>
+              </div>
+              <div className="panel list-panel">
+                {customerCount ? (
+                  parties
+                    .filter((p) => p.kind === "customer")
+                    .map((p) => (
+                      <div className="list-row" key={p.id}>
+                        <span className="list-avatar">
+                          {p.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <div>
+                          <strong>{p.name}</strong>
+                          <small>{p.email || "No email added"}</small>
+                        </div>
+                        <span className="pill">Customer</span>
+                      </div>
+                    ))
+                ) : (
+                  <Empty
+                    label="No customers yet"
+                    description="Add a customer to start invoicing."
+                  />
+                )}
+              </div>
+            </>
+          )}
+          {tab === "accounts" && (
+            <>
+              <div className="two-column">
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Add account</h2>
+                      <p className="muted">Build your chart of accounts</p>
+                    </div>
+                    <span className="panel-icon">＋</span>
+                  </div>
+                  <form onSubmit={createAccount} className="stack-form">
+                    <label>
+                      Account code
+                      <input name="code" placeholder="4000" required />
+                    </label>
+                    <label>
+                      Account name
+                      <input name="name" placeholder="Sales revenue" required />
+                    </label>
+                    <label>
+                      Account type
+                      <select name="type" defaultValue="income">
+                        <option value="asset">Asset</option>
+                        <option value="liability">Liability</option>
+                        <option value="equity">Equity</option>
+                        <option value="income">Income</option>
+                        <option value="expense">Expense</option>
+                      </select>
+                    </label>
+                    <button className="primary" disabled={busy}>
+                      Add account →
+                    </button>
+                  </form>
+                </section>
+                <section className="panel insight">
+                  <div className="panel-heading">
+                    <h2>Your chart of accounts</h2>
+                  </div>
+                  <p className="muted">
+                    Organize business finances with a clear account structure.
+                    Journal posting will arrive in a later milestone.
+                  </p>
+                  <div className="insight-number">
+                    {accounts.length}
+                    <span>accounts</span>
+                  </div>
+                </section>
+              </div>
+              <div className="section-heading">
+                <h2>All accounts</h2>
+              </div>
+              <div className="panel list-panel">
+                {accounts.length ? (
+                  accounts.map((a) => (
+                    <div className="list-row" key={a.id}>
+                      <span className="account-code">{a.code}</span>
+                      <div>
+                        <strong>{a.name}</strong>
+                        <small>Account {a.code}</small>
+                      </div>
+                      <span className="pill">{a.type}</span>
+                    </div>
+                  ))
+                ) : (
+                  <Empty
+                    label="No accounts yet"
+                    description="Create your first account to set up your chart."
+                  />
+                )}
+              </div>
+            </>
+          )}
+        </main>
+      </div>
+      {selected && (
+        <div className="modal-backdrop" onMouseDown={() => setSelected(null)}>
+          <section
+            className="modal"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <div className="modal-top">
+              <div>
+                <p className="eyebrow">INVOICE DETAILS</p>
+                <h2>{selected.number}</h2>
+              </div>
+              <button className="close" onClick={() => setSelected(null)}>
+                ×
+              </button>
+            </div>
+            <div className="modal-meta">
+              <span className={`badge ${selected.status}`}>
+                {selected.status}
+              </span>
+              <span>Due {new Date(selected.due_at).toLocaleDateString()}</span>
+              <span>{selected.currency}</span>
+            </div>
+            <div className="total-line">
+              <span>Invoice total</span>
+              <strong>{money(selected.total_minor, selected.currency)}</strong>
+            </div>
+            <div className="total-line">
+              <span>Paid</span>
+              <strong>{money(selected.paid_minor, selected.currency)}</strong>
+            </div>
+            <div className="total-line balance">
+              <span>Balance due</span>
+              <strong>
+                {money(
+                  Number(selected.total_minor) - Number(selected.paid_minor),
+                  selected.currency,
+                )}
+              </strong>
+            </div>
+            <h3>Line items</h3>
+            {selected.lines.map((line, index) => (
+              <div className="detail-row" key={index}>
+                <span>
+                  {line.description} × {line.quantity}
+                </span>
+                <strong>
+                  {money(
+                    Number(line.unit_price_minor) * line.quantity,
+                    selected.currency,
+                  )}
+                </strong>
+              </div>
+            ))}
+            {selected.payments.length > 0 && (
+              <>
+                <h3>Payments</h3>
+                {selected.payments.map((payment) => (
+                  <div className="detail-row" key={payment.id}>
+                    <span>{payment.reference}</span>
+                    <strong>
+                      {money(payment.amount_minor, selected.currency)}
+                    </strong>
+                  </div>
+                ))}
+              </>
+            )}
+            {selected.status === "draft" && (
+              <button
+                className="primary wide"
+                disabled={busy}
+                onClick={() => issueInvoice(selected.id)}
+              >
+                Issue invoice →
+              </button>
+            )}
+            <section className="whatsapp-card">
+              <div className="whatsapp-card-heading">
+                <div>
+                  <h3>WhatsApp finance messages</h3>
+                  <p className="muted">
+                    {selected.customer_phone_e164 || "No WhatsApp number saved"}
+                    {selected.customer_whatsapp_opt_in_at
+                      ? ` · Opted in ${new Date(selected.customer_whatsapp_opt_in_at).toLocaleDateString()}`
+                      : " · Customer consent not recorded"}
+                  </p>
+                </div>
+                <span className={`whatsapp-ready ${whatsAppMissing.length ? "not-ready" : "ready"}`}>
+                  {whatsAppMissing.length ? "Setup needed" : "Ready"}
+                </span>
+              </div>
+              {whatsAppMissing.length > 0 && <p className="whatsapp-note">Set these private API environment values to enable sends: {whatsAppMissing.join(", ")}.</p>}
+              {(!selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at) && <p className="whatsapp-note">Add a valid customer WhatsApp number and record their opt-in before sending.</p>}
+              <div className="whatsapp-actions">
+                {selected.status !== "draft" && <button className="secondary-action" disabled={busy || whatsAppMissing.length > 0 || !selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at} onClick={() => sendWhatsApp(selected.id, "invoice")}>Send invoice</button>}
+                {selected.status !== "draft" && <button className="secondary-action" disabled={busy || whatsAppMissing.length > 0 || !selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at || selected.status === "paid"} onClick={() => sendWhatsApp(selected.id, "reminder")}>Send payment reminder</button>}
+                {selected.payments.map(payment => <button key={`receipt-${payment.id}`} className="secondary-action" disabled={busy || whatsAppMissing.length > 0 || !selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at} onClick={() => sendWhatsApp(selected.id, "receipt", payment.id)}>Send receipt · {payment.reference}</button>)}
+              </div>
+              <div className="whatsapp-history">
+                <strong>Recent message activity</strong>
+                {selected.whatsappMessages.length ? selected.whatsappMessages.map(item => (
+                  <div className="whatsapp-history-row" key={item.id}>
+                    <span>{item.message_type} · {new Date(item.created_at).toLocaleString()}</span>
+                    <span className={item.status === "sent" ? "history-accepted" : "history-failed"}>
+                      {item.status === "sent" ? "Accepted by Meta" : `Failed${item.error_code ? ` · ${item.error_code}` : ""}`}
+                    </span>
+                  </div>
+                )) : <p className="muted">No WhatsApp messages sent for this invoice yet.</p>}
+              </div>
+            </section>
+            {selected.status === "issued" && (
+              <form
+                className="payment-form"
+                onSubmit={(event) => recordPayment(event, selected.id)}
+              >
+                <h3>Record a payment</h3>
+                <div className="form-grid">
+                  <label>
+                    Amount
+                    <input
+                      name="amount"
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      required
+                    />
+                  </label>
+                  <label>
+                    Reference
+                    <input
+                      name="reference"
+                      placeholder="Bank transfer ID"
+                      required
+                    />
+                  </label>
+                </div>
+                <button className="primary wide" disabled={busy}>
+                  Record payment →
+                </button>
+              </form>
+            )}
+          </section>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Empty({ label, description }: { label: string; description: string }) {
+  return (
+    <div className="empty">
+      <div>▤</div>
+      <strong>{label}</strong>
+      <p>{description}</p>
+    </div>
+  );
+}
+function InvoiceTable({
+  invoices,
+  onOpen,
+}: {
+  invoices: Invoice[];
+  onOpen: (id: string) => void;
+}) {
+  if (!invoices.length)
+    return (
+      <div className="panel">
+        <Empty
+          label="No invoices yet"
+          description="Create your first invoice to see it here."
+        />
+      </div>
+    );
+  return (
+    <div className="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>INVOICE</th>
+            <th>CUSTOMER</th>
+            <th>DUE DATE</th>
+            <th>AMOUNT</th>
+            <th>STATUS</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {invoices.map((invoice) => (
+            <tr key={invoice.id} onClick={() => onOpen(invoice.id)}>
+              <td>
+                <strong>{invoice.number}</strong>
+              </td>
+              <td>{invoice.customer}</td>
+              <td>{new Date(invoice.due_at).toLocaleDateString()}</td>
+              <td>
+                <strong>{money(invoice.total_minor, invoice.currency)}</strong>
+              </td>
+              <td>
+                <span className={`badge ${invoice.status}`}>
+                  {invoice.status}
+                </span>
+              </td>
+              <td className="table-arrow">→</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function NavIcon({ kind }: { kind: Tab }) {
+  const paths: Record<Tab, React.ReactNode> = {
+    overview: (
+      <>
+        <rect x="3" y="3" width="7" height="7" rx="1" />
+        <rect x="14" y="3" width="7" height="7" rx="1" />
+        <rect x="3" y="14" width="7" height="7" rx="1" />
+        <rect x="14" y="14" width="7" height="7" rx="1" />
+      </>
+    ),
+    invoices: (
+      <>
+        <path d="M6 3h9l3 3v15H6z" />
+        <path d="M9 11h6M9 15h6" />
+      </>
+    ),
+    customers: (
+      <>
+        <circle cx="9" cy="8" r="3" />
+        <path d="M3 20v-2a6 6 0 0 1 12 0v2M17 6a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1" />
+      </>
+    ),
+    accounts: (
+      <>
+        <rect x="3" y="5" width="18" height="15" rx="2" />
+        <path d="M3 10h18M8 15h4" />
+      </>
+    ),
+  };
+  return (
+    <svg
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {paths[kind]}
+    </svg>
+  );
+}

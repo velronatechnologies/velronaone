@@ -1,0 +1,123 @@
+import { BadRequestException, Body, ConflictException, Controller, Get, NotFoundException, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { AuthedRequest, AuthGuard } from './auth';
+import { query, transaction } from './db';
+
+const validText = (value: unknown, max = 160): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= max;
+const uuid = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+const money = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const duplicate = (error: unknown, message: string): never => {
+  if ((error as { code?: string }).code === '23505') throw new ConflictException(message);
+  throw error;
+};
+
+@Controller()
+@UseGuards(AuthGuard)
+export class FinanceController {
+  @Post('parties')
+  async createParty(@Req() req: AuthedRequest, @Body() body: { kind?: string; name?: string; email?: string }) {
+    if (!['customer', 'vendor'].includes(body.kind || '') || !validText(body.name) || (body.email && body.email.length > 254)) throw new BadRequestException('Valid kind and name required');
+    const result = await query('INSERT INTO core.parties(organization_id,kind,name,email) VALUES($1,$2,$3,$4) RETURNING id,kind,name,email',
+      [req.principal.organizationId, body.kind, body.name.trim(), body.email?.trim() || null]);
+    return result.rows[0];
+  }
+
+  @Get('parties')
+  async parties(@Req() req: AuthedRequest) {
+    return (await query('SELECT id,kind,name,email,phone_e164,whatsapp_opt_in_at FROM core.parties WHERE organization_id=$1 ORDER BY name', [req.principal.organizationId])).rows;
+  }
+
+  @Post('finance/accounts')
+  async createAccount(@Req() req: AuthedRequest, @Body() body: { code?: string; name?: string; type?: string }) {
+    if (!validText(body.code, 30) || !validText(body.name) || !['asset','liability','equity','income','expense'].includes(body.type || '')) throw new BadRequestException('Valid code, name and account type required');
+    try {
+      return (await query('INSERT INTO finance.accounts(organization_id,code,name,type) VALUES($1,$2,$3,$4) RETURNING *',
+        [req.principal.organizationId, body.code.trim(), body.name.trim(), body.type])).rows[0];
+    } catch (error) { duplicate(error, 'Account code already exists'); }
+  }
+
+  @Get('finance/accounts')
+  async accounts(@Req() req: AuthedRequest) {
+    return (await query('SELECT id,code,name,type FROM finance.accounts WHERE organization_id=$1 ORDER BY code', [req.principal.organizationId])).rows;
+  }
+
+  @Post('finance/invoices')
+  async createInvoice(@Req() req: AuthedRequest, @Body() body: {
+    customerId?: string; number?: string; currency?: string; dueAt?: string;
+    lines?: { description?: string; quantity?: number; unitPriceMinor?: number }[];
+  }) {
+    if (!uuid(body.customerId) || !validText(body.number, 40) || !/^[A-Z]{3}$/.test(body.currency || '') || !/^\d{4}-\d{2}-\d{2}$/.test(body.dueAt || '') ||
+      !Array.isArray(body.lines) || body.lines.length === 0 || body.lines.length > 100 ||
+      body.lines.some(line => !validText(line.description, 500) || !Number.isSafeInteger(line.quantity) || (line.quantity ?? 0) < 1 || !money(line.unitPriceMinor))) {
+      throw new BadRequestException('Valid customer, number, currency, due date and lines required');
+    }
+    const total = body.lines.reduce((sum, line) => sum + line.quantity! * line.unitPriceMinor!, 0);
+    if (!Number.isSafeInteger(total) || total <= 0) throw new BadRequestException('Invoice total must be positive and within safe integer range');
+    const org = req.principal.organizationId;
+    try {
+      return await transaction(async client => {
+        const party = await client.query('SELECT 1 FROM core.parties WHERE organization_id=$1 AND id=$2 AND kind=$3', [org, body.customerId, 'customer']);
+        if (!party.rowCount) throw new BadRequestException('Customer not found');
+        const created = await client.query<{ id: string }>(`
+          INSERT INTO finance.invoices(organization_id,customer_id,number,currency,due_at,total_minor)
+          VALUES($1,$2,$3,$4,$5,$6) RETURNING id`, [org, body.customerId, body.number!.trim(), body.currency, body.dueAt, total]);
+        for (const line of body.lines!) {
+          await client.query('INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor) VALUES($1,$2,$3,$4,$5)',
+            [org, created.rows[0].id, line.description!.trim(), line.quantity, line.unitPriceMinor]);
+        }
+        return { id: created.rows[0].id, totalMinor: total, status: 'draft' };
+      });
+    } catch (error) { duplicate(error, 'Invoice number already exists'); }
+  }
+
+  @Get('finance/invoices')
+  async invoices(@Req() req: AuthedRequest) {
+    return (await query(`SELECT i.id,i.number,i.status,i.currency,i.due_at,i.total_minor,i.paid_minor,p.name AS customer
+      FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
+      WHERE i.organization_id=$1 ORDER BY i.created_at DESC`, [req.principal.organizationId])).rows;
+  }
+
+  @Get('finance/invoices/:id')
+  async invoice(@Req() req: AuthedRequest, @Param('id') id: string) {
+    if (!uuid(id)) throw new BadRequestException('Invalid invoice ID');
+    const org = req.principal.organizationId;
+    const invoice = (await query(`SELECT i.*, p.phone_e164 AS customer_phone_e164,
+      p.whatsapp_opt_in_at AS customer_whatsapp_opt_in_at
+      FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+      WHERE i.organization_id=$1 AND i.id=$2`, [org,id])).rows[0];
+    if (!invoice) throw new NotFoundException('Invoice not found');
+    const lines = (await query('SELECT id,description,quantity,unit_price_minor FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 ORDER BY id', [org,id])).rows;
+    const payments = (await query('SELECT id,amount_minor,reference,received_at FROM finance.payments WHERE organization_id=$1 AND invoice_id=$2 ORDER BY received_at', [org,id])).rows;
+    return { ...invoice, lines, payments };
+  }
+
+  @Post('finance/invoices/:id/issue')
+  async issue(@Req() req: AuthedRequest, @Param('id') id: string) {
+    if (!uuid(id)) throw new BadRequestException('Invalid invoice ID');
+    const result = await query("UPDATE finance.invoices SET status='issued',issued_at=now() WHERE organization_id=$1 AND id=$2 AND status='draft' RETURNING id,status,issued_at",
+      [req.principal.organizationId,id]);
+    if (!result.rowCount) throw new ConflictException('Invoice is missing or is not a draft');
+    return result.rows[0];
+  }
+
+  @Post('finance/invoices/:id/payments')
+  async pay(@Req() req: AuthedRequest, @Param('id') id: string, @Body() body: { amountMinor?: number; reference?: string }) {
+    if (!uuid(id) || !money(body.amountMinor) || body.amountMinor === 0 || !validText(body.reference, 100)) throw new BadRequestException('Valid invoice ID, positive amount and reference required');
+    const org = req.principal.organizationId;
+    try {
+      return await transaction(async client => {
+        const found = await client.query<{ status: string; total_minor: string; paid_minor: string }>(
+          'SELECT status,total_minor,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE', [org,id]);
+        const invoice = found.rows[0];
+        if (!invoice) throw new NotFoundException('Invoice not found');
+        if (invoice.status !== 'issued' || BigInt(invoice.paid_minor) + BigInt(body.amountMinor!) > BigInt(invoice.total_minor)) {
+          throw new ConflictException('Invoice is not payable for that amount');
+        }
+        const payment = await client.query('INSERT INTO finance.payments(organization_id,invoice_id,amount_minor,reference) VALUES($1,$2,$3,$4) RETURNING id,amount_minor,reference,received_at',
+          [org,id,body.amountMinor,body.reference!.trim()]);
+        const updated = await client.query("UPDATE finance.invoices SET paid_minor=paid_minor+$3,status=CASE WHEN paid_minor+$3=total_minor THEN 'paid' ELSE 'issued' END WHERE organization_id=$1 AND id=$2 RETURNING status,paid_minor",
+          [org,id,body.amountMinor]);
+        return { payment: payment.rows[0], invoice: updated.rows[0] };
+      });
+    } catch (error) { duplicate(error, 'Payment reference already used for this invoice'); }
+  }
+}

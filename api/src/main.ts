@@ -1,0 +1,27 @@
+import 'dotenv/config';
+import 'reflect-metadata';
+import { Controller, Get, Module } from '@nestjs/common';
+import { NestFactory } from '@nestjs/core';
+import { AuthController, AuthGuard } from './auth';
+import { FinanceController } from './finance';
+import { query } from './db';
+import { WhatsAppContactController, WhatsAppController, WhatsAppStatusController } from './whatsapp';
+
+@Controller()
+class HealthController {
+  @Get('health')
+  async health() {
+    await query('SELECT 1');
+    return { status: 'ok', service: 'velrona-one-api' };
+  }
+}
+
+@Module({ controllers: [HealthController, AuthController, FinanceController, WhatsAppController, WhatsAppContactController, WhatsAppStatusController], providers: [AuthGuard] })
+class AppModule {}
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.enableCors({ origin: process.env.APP_ORIGIN || false });
+  await app.listen(Number(process.env.PORT || 3010), '127.0.0.1');
+}
+bootstrap().catch(error => { console.error(error); process.exitCode = 1; });
