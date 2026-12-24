@@ -4096,3 +4096,46 @@ tbody tr:hover {
     z-index: 2;
   }
 }
+
+.product-brand-lockup {
+  display: block;
+  height: auto;
+  max-height: 62px;
+  object-fit: contain;
+  width: clamp(142px, 13vw, 178px);
+}
+.auth-logo-lockup {
+  background: #fff;
+  border: 1px solid #e6eaf0;
+  border-radius: 12px;
+  display: inline-flex;
+  max-width: 100%;
+  padding: 7px 10px;
+  width: 270px;
+}
+.auth-logo-lockup img {
+  display: block;
+  height: auto;
+  width: 100%;
+}
+.sidebar-brand {
+  display: block;
+  padding: 12px 14px 18px;
+}
+.sidebar-brand-lockup {
+  background: #fff;
+  border: 1px solid #e6eaf0;
+  border-radius: 10px;
+  display: block;
+  height: auto;
+  width: 100%;
+}
+@media (max-width: 760px) {
+  .product-brand-lockup {
+    max-height: 48px;
+    width: 136px;
+  }
+  .auth-logo-lockup {
+    width: min(250px, 100%);
+  }
+}
