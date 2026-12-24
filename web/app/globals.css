@@ -2915,4 +2915,5 @@ tbody tr:hover {
 *::after {
   font-family: "Anek Latin", sans-serif !important;
   letter-spacing: normal !important;
+  font-weight: 400 !important;
 }
