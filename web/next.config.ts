@@ -5,7 +5,7 @@ const nextConfig: NextConfig = {
     return [
       {
         source: "/api/:path*",
-        destination: `${process.env.API_INTERNAL_URL || "http://127.0.0.1:3010"}/:path*`,
+        destination: `${process.env.API_INTERNAL_URL || "https://velronaone-api.onrender.com"}/:path*`,
       },
     ];
   },
