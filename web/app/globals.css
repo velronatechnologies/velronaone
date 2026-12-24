@@ -4100,9 +4100,9 @@ tbody tr:hover {
 .product-brand-lockup {
   display: block;
   height: auto;
-  max-height: 62px;
+  max-height: 54px;
   object-fit: contain;
-  width: clamp(142px, 13vw, 178px);
+  width: clamp(116px, 10vw, 148px);
 }
 .auth-logo-lockup {
   background: #fff;
@@ -4110,8 +4110,8 @@ tbody tr:hover {
   border-radius: 12px;
   display: inline-flex;
   max-width: 100%;
-  padding: 7px 10px;
-  width: 270px;
+  padding: 6px 8px;
+  width: 190px;
 }
 .auth-logo-lockup img {
   display: block;
@@ -4128,14 +4128,15 @@ tbody tr:hover {
   border-radius: 10px;
   display: block;
   height: auto;
-  width: 100%;
+  max-height: 53px;
+  width: 148px;
 }
 @media (max-width: 760px) {
   .product-brand-lockup {
-    max-height: 48px;
-    width: 136px;
+    max-height: 43px;
+    width: 118px;
   }
   .auth-logo-lockup {
-    width: min(250px, 100%);
+    width: min(170px, 100%);
   }
 }
