@@ -32,9 +32,9 @@ type WhatsAppHistory = { id: string; message_type: "invoice" | "reminder" | "rec
 type Tab = "overview" | "invoices" | "customers" | "accounts";
 const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
-  { key: "invoices", label: "Orders" },
-  { key: "customers", label: "Inventory" },
-  { key: "accounts", label: "Reports" },
+  { key: "invoices", label: "Billing" },
+  { key: "customers", label: "Customers" },
+  { key: "accounts", label: "Accounts" },
 ];
 
 function money(minor: string | number, currency = "USD") {
@@ -540,7 +540,7 @@ export default function Home() {
                     <div
                       className="donut"
                       style={{
-                        background: `conic-gradient(#172033 ${invoices.length ? (paidCount / invoices.length) * 360 : 0}deg, #aeb4c5 0deg ${invoices.length ? ((paidCount + pendingCount) / invoices.length) * 360 : 150}deg, #e4e6eb 0deg)`,
+                        background: `conic-gradient(#2dbb88 ${invoices.length ? (paidCount / invoices.length) * 360 : 0}deg, #858991 0deg ${invoices.length ? ((paidCount + pendingCount) / invoices.length) * 360 : 150}deg, #35373b 0deg)`,
                       }}
                     >
                       <div />
@@ -632,13 +632,13 @@ export default function Home() {
                         >
                           <stop
                             offset="0"
-                            stopColor="#8b91a5"
+                            stopColor="#696d74"
                             stopOpacity=".85"
                           />
                           <stop
                             offset="1"
-                            stopColor="#dfe2e8"
-                            stopOpacity=".45"
+                            stopColor="#24262a"
+                            stopOpacity=".4"
                           />
                         </linearGradient>
                       </defs>
@@ -649,7 +649,7 @@ export default function Home() {
                       <path
                         d="M0 110 C22 100 29 68 50 76 S77 99 96 60 S124 87 146 50 S177 81 196 39 S223 76 247 55 S275 80 295 45 S310 61 320 36"
                         fill="none"
-                        stroke="#172033"
+                        stroke="#858991"
                         strokeWidth="2"
                       />
                     </svg>

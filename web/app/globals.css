@@ -1227,3 +1227,192 @@ h3 {
   padding: 2px 7px;
   white-space: nowrap;
 }
+
+/* Billing workspace dark dashboard theme */
+:root {
+  color-scheme: dark;
+  color: #f1f1f2;
+  background: #0b0b0c;
+}
+body {
+  background: #0b0b0c;
+  color: #f1f1f2;
+}
+.muted { color: #85878b; }
+.eyebrow { color: #b7b8bb; }
+.primary {
+  background: #e9e9ea;
+  color: #101012;
+  box-shadow: none;
+}
+.primary:hover { background: #fff; }
+label { color: #d6d6d8; }
+input,
+select {
+  background: #111113;
+  color: #f1f1f2;
+  border-color: #303033;
+}
+input::placeholder { color: #696b70; }
+input:focus,
+select:focus {
+  border-color: #8a8b90;
+  box-shadow: 0 0 0 3px #ffffff12;
+}
+.notice.error { background: #321d1d; color: #efaaa2; }
+.notice.success { background: #13251e; color: #a6e5c5; }
+.auth-page { background: #0a0a0b; }
+.auth-brand { background: #111113; }
+.auth-card { background: #0a0a0b; color: #f1f1f2; }
+.auth-card .eyebrow { color: #b7b8bb; }
+.auth-card .switch { color: #929397; }
+.auth-card .switch button { color: #f1f1f2; }
+.sidebar {
+  width: 240px;
+  background: #101011;
+  border-right: 1px solid #242426;
+}
+.sidebar-brand { padding: 19px 18px 25px; }
+.sidebar-brand strong { color: #f3f3f4; }
+.sidebar-brand span,
+.nav-caption { color: #7f8185; }
+.sidebar nav { gap: 4px; }
+.sidebar nav button {
+  height: 40px;
+  border-radius: 7px;
+  color: #a8a9ad;
+}
+.sidebar nav button.active {
+  background: #252527;
+  color: #f5f5f5;
+}
+.sidebar nav button:hover { background: #1c1c1e; }
+.plan-card {
+  background: #151517;
+  border: 1px solid #29292c;
+  color: #e2e2e4;
+}
+.plan-card small { color: #8a8b8f; }
+.signout { color: #a8a9ad; }
+.topbar {
+  height: 66px;
+  background: #0b0b0c;
+  border-color: #222224;
+  padding: 0 32px;
+}
+.searchbar {
+  height: 38px;
+  background: #101012;
+  border-color: #29292c;
+  color: #898a8f;
+}
+.searchbar input { color: #f1f1f2; }
+.status { color: #9da29f; }
+.avatar {
+  background: #202023;
+  border-color: #0b0b0c;
+  outline-color: #343438;
+  color: #f1f1f2;
+}
+.content {
+  max-width: 1500px;
+  padding: 34px 32px 56px;
+}
+.page-heading { margin-bottom: 25px; }
+.page-heading h1 { color: #f4f4f5; }
+.date-chip {
+  background: #121214;
+  color: #b4b5b8;
+  border-color: #2c2c2f;
+}
+.stats-grid {
+  gap: 12px;
+  margin: 22px 0 24px;
+}
+.stat-card {
+  min-height: 132px;
+  padding: 17px 18px;
+  background: #111113;
+  border-color: #29292c;
+  border-radius: 11px;
+  box-shadow: none;
+}
+.stat-label { color: #929397; }
+.stat-label span {
+  background: #222225;
+  color: #d8d8da;
+}
+.stat-card strong { color: #f1f1f2; }
+.stat-card small { color: #85878b; }
+.stat-rule { background: #29292c; }
+.stat-rule i { background: #777a80; }
+.dashboard-mid,
+.dashboard-bottom { gap: 12px; }
+.dashboard-bottom { margin-top: 12px; }
+.table-wrap,
+.panel {
+  background: #111113;
+  border-color: #29292c;
+  border-radius: 11px;
+  box-shadow: none;
+}
+.dashboard-mid .panel,
+.dashboard-bottom .panel { padding: 17px; }
+.panel { color: #f1f1f2; }
+.panel-heading h2,
+.section-heading h2 { color: #f1f1f2; }
+.panel-heading .muted { color: #898b90; }
+.text-button { color: #dddde0; }
+th { color: #85878b; border-color: #29292c; }
+td { color: #a2a3a7; border-color: #252527; }
+td strong,
+.table-arrow { color: #e4e4e6; }
+tbody tr:hover { background: #171719; }
+.badge.draft { background: #262629; color: #b7b8bb; }
+.badge.issued { background: #302718; color: #e3bd79; }
+.badge.paid { background: #14261e; color: #76d5a6; }
+.pill { background: #202023; color: #c5c6c9; }
+.donut-legend p { color: #c0c1c4; }
+.paid-dot { background: #2dbb88; }
+.issued-dot { background: #858991; }
+.draft-dot { background: #35373b; }
+.empty { color: #e2e2e4; }
+.empty p { color: #85878b; }
+.modal-backdrop { background: #000b; }
+.modal {
+  background: #111113;
+  border: 1px solid #303033;
+  color: #f1f1f2;
+}
+.modal h2,
+.modal h3 { color: #f1f1f2; }
+.modal-meta,
+.detail-row { color: #a3a4a8; }
+.total-line,
+.detail-row,
+.payment-form { border-color: #2a2a2d; }
+.balance { color: #f1f1f2; }
+.close { background: #242427; color: #dedee0; }
+.secondary-action {
+  background: #1c1c1f;
+  border-color: #343438;
+  color: #dfdfe1;
+}
+.whatsapp-card {
+  background: #151517;
+  border-color: #303033;
+}
+.whatsapp-history { border-color: #303033; }
+.whatsapp-history-row { color: #b5b6b9; }
+.whatsapp-ready.ready,
+.history-accepted { color: #7fdbad; background: #14261e; }
+.whatsapp-ready.not-ready,
+.history-failed { color: #e3bd79; background: #302718; }
+.whatsapp-note { color: #d4b67f; }
+.mini-chart svg { filter: brightness(.8); }
+
+@media (max-width: 700px) {
+  .topbar { padding: 0 15px; }
+  .content { padding: 25px 15px 40px; }
+  .stats-grid { gap: 9px; }
+}
