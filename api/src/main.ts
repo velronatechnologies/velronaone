@@ -22,6 +22,6 @@ class AppModule {}
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
   app.enableCors({ origin: process.env.APP_ORIGIN || false });
-  await app.listen(Number(process.env.PORT || 3010), '127.0.0.1');
+  await app.listen(Number(process.env.PORT || 3010), process.env.HOST || '127.0.0.1');
 }
 bootstrap().catch(error => { console.error(error); process.exitCode = 1; });
