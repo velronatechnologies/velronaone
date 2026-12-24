@@ -298,7 +298,7 @@ export default function Home() {
           </h1>
           <p>Welcome to Velrona One, your unified ERP workspace.</p>
           <div className="auth-decoration">
-            <span>Finance</span>
+            <span>Billing</span>
             <span>Inventory</span>
             <span>CRM</span>
             <span>People</span>
@@ -312,7 +312,7 @@ export default function Home() {
           </h2>
           <p className="muted">
             {authMode === "register"
-              ? "Start your 30 day trial and set up your finance workspace."
+              ? "Start your 30 day trial and set up your billing workspace."
               : "Sign in to continue managing your business."}
           </p>
           <form onSubmit={authenticate}>
@@ -418,7 +418,7 @@ export default function Home() {
         <div className="sidebar-bottom">
           <div className="plan-card">
             <span className="plan-dot" /> Trial workspace{" "}
-            <small>Finance module is ready</small>
+            <small>Billing module is ready</small>
           </div>
           <button className="signout" onClick={signOut}>
             ↪ <span>Sign out</span>
@@ -452,7 +452,7 @@ export default function Home() {
               </h1>
               <p className="muted">
                 {tab === "overview"
-                  ? "A clear view of your finance operations today."
+                  ? "A clear view of your billing operations today."
                   : tab === "invoices"
                     ? "Create invoices and keep payments on track."
                     : tab === "customers"
@@ -605,7 +605,7 @@ export default function Home() {
                 </section>
                 <section className="panel inventory-card">
                   <div className="panel-heading">
-                    <h2>Finance activity</h2>
+                    <h2>Billing activity</h2>
                     <span className="muted">Invoice totals</span>
                   </div>
                   <div className="mini-chart">
@@ -841,7 +841,7 @@ export default function Home() {
                     <h2>Customer directory</h2>
                   </div>
                   <p className="muted">
-                    Customers are shared core records, available to finance and
+                    Customers are shared core records, available to billing and
                     future Velrona One modules.
                   </p>
                   <div className="insight-number">
@@ -918,7 +918,7 @@ export default function Home() {
                     <h2>Your chart of accounts</h2>
                   </div>
                   <p className="muted">
-                    Organize business finances with a clear account structure.
+                    Organize billing accounts with a clear account structure.
                     Journal posting will arrive in a later milestone.
                   </p>
                   <div className="insight-number">
@@ -1031,7 +1031,7 @@ export default function Home() {
             <section className="whatsapp-card">
               <div className="whatsapp-card-heading">
                 <div>
-                  <h3>WhatsApp finance messages</h3>
+                  <h3>WhatsApp billing messages</h3>
                   <p className="muted">
                     {selected.customer_phone_e164 || "No WhatsApp number saved"}
                     {selected.customer_whatsapp_opt_in_at

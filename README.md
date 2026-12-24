@@ -1,6 +1,6 @@
 # Velrona One
 
-Velrona One is a separate ERP application intended for a subdomain of the Velrona website. This first milestone implements a Next.js browser app, NestJS API, local PostgreSQL, organization scoped access, trial license validation, and a finance workflow for accounts, customers, invoices, and payments. The remaining module schemas are reserved for future work.
+Velrona One is a separate ERP application intended for a subdomain of the Velrona website. This first milestone implements a Next.js browser app, NestJS API, local PostgreSQL, organization scoped access, trial license validation, and a billing workflow for accounts, customers, invoices, and payments. The remaining module schemas are reserved for future work.
 
 ## Local setup
 
@@ -14,7 +14,7 @@ The Next.js app routes `/api/*` to the NestJS API. Set `API_INTERNAL_URL` to the
 
 For production, use managed PostgreSQL, set unique database and JWT credentials, deploy behind TLS, and run migrations before starting the API. Do not use the local development credentials in production. The current browser prototype stores its access token in local storage; move authentication to secure, HTTP only cookies before a public deployment.
 
-## Finance API flow
+## Billing API flow
 
 Register with `POST /auth/register` (`organizationName`, `email`, `password`), then use the returned token as a Bearer token. Create a customer with `POST /parties` (`kind: customer`, `name`). Create an account with `POST /finance/accounts` (`code`, `name`, `type`). Create an invoice with `POST /finance/invoices` (`customerId`, `number`, `currency`, `dueAt`, `lines` containing `description`, `quantity`, `unitPriceMinor`). Issue it with `POST /finance/invoices/:id/issue`. Record a payment with `POST /finance/invoices/:id/payments` (`amountMinor`, `reference`). Amounts use the smallest currency unit, such as cents.
 
@@ -22,7 +22,7 @@ This is a development foundation, not production accounting software. The accoun
 
 ## WhatsApp invoice messaging
 
-The finance screen can send an issued invoice, an outstanding balance reminder, and a payment receipt through the WhatsApp Cloud API. The customer must have a valid E.164 phone number and a recorded opt-in. Add the number and check the consent box when creating a customer. Draft invoices cannot be sent, and reminders are blocked when the balance is zero.
+The billing screen can send an issued invoice, an outstanding balance reminder, and a payment receipt through the WhatsApp Cloud API. The customer must have a valid E.164 phone number and a recorded opt-in. Add the number and check the consent box when creating a customer. Draft invoices cannot be sent, and reminders are blocked when the balance is zero.
 
 To enable sending, create/configure a Meta WhatsApp Business Cloud API app and provide its phone number ID, an access token with messaging permission, and approved WhatsApp message template names. Put these values in the API's private environment (`api/.env` locally; runtime secrets in hosted environments), using the names shown in `api/.env.example`. Never put the access token in the web app or commit it. Set the template language to the language code approved in Meta. The three templates must have four body text parameters in this order:
 
