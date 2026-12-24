@@ -150,8 +150,20 @@ type WhatsAppConnection = {
   display_phone_number: string | null;
   display_name_verified: boolean;
   connected_at: string | null;
+  revocation_pending: boolean;
+  revocation_error: string | null;
   embedded_signup_ready: boolean;
   signup_missing: string[];
+};
+type PlatformOrganization = {
+  id: string;
+  name: string;
+  trade_name: string | null;
+  license_status: "trial" | "active" | "suspended";
+  expires_at: string;
+  display_phone_number: string | null;
+  whatsapp_state: "active" | "revocation_pending" | "revocation_failed" | null;
+  revocation_error: string | null;
 };
 type Tab =
   | "overview"
@@ -162,7 +174,8 @@ type Tab =
   | "credit-notes"
   | "reminders"
   | "reports"
-  | "whatsapp";
+  | "whatsapp"
+  | "platform";
 const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
   { key: "invoices", label: "Invoices" },
@@ -274,6 +287,11 @@ export default function Home() {
   const [whatsAppMissing, setWhatsAppMissing] = useState<string[]>([]);
   const [whatsAppConnection, setWhatsAppConnection] =
     useState<WhatsAppConnection | null>(null);
+  const [platformAdmin, setPlatformAdmin] = useState(false);
+  const [platformOrganizations, setPlatformOrganizations] = useState<
+    PlatformOrganization[]
+  >([]);
+  const [licenseDates, setLicenseDates] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
@@ -334,6 +352,7 @@ export default function Home() {
       whatsAppStatus,
       nextCredits,
       nextRecurring,
+      principal,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
       api<Account[]>("/finance/accounts"),
@@ -342,7 +361,22 @@ export default function Home() {
       api<WhatsAppConnection>("/finance/whatsapp/status"),
       api<CreditNote[]>("/finance/credit-notes"),
       api<RecurringInvoice[]>("/finance/recurring"),
+      api<{ platformAdmin: boolean }>("/auth/me"),
     ]);
+    const nextPlatformOrganizations = principal.platformAdmin
+      ? await api<PlatformOrganization[]>("/platform/organizations")
+      : [];
+    setPlatformAdmin(principal.platformAdmin);
+    setPlatformOrganizations(nextPlatformOrganizations);
+    setLicenseDates((current) => ({
+      ...Object.fromEntries(
+        nextPlatformOrganizations.map((item) => [
+          item.id,
+          item.expires_at.slice(0, 10),
+        ]),
+      ),
+      ...current,
+    }));
     setAccounts(nextAccounts);
     setOrganization(nextOrganization);
     setParties(nextParties);
@@ -744,9 +778,78 @@ export default function Home() {
     if (!window.confirm("Disconnect this company’s WhatsApp Business number?"))
       return;
     void run(async () => {
-      await api("/finance/whatsapp/disconnect", "POST", {});
+      try {
+        await api("/finance/whatsapp/disconnect", "POST", {});
+        await refresh();
+        setMessage(
+          "Company WhatsApp connection removed and Meta permissions revoked.",
+        );
+      } catch (error) {
+        await refresh();
+        throw error;
+      }
+    });
+  }
+  function suspendOrganization(item: PlatformOrganization) {
+    if (
+      !window.confirm(
+        `Suspend ${item.trade_name || item.name}? This immediately blocks ERP access and WhatsApp sends, then asks Meta to revoke its WhatsApp permissions.`,
+      )
+    )
+      return;
+    void run(async () => {
+      const result = await api<{
+        metaRevoked: boolean;
+        revocationError: string | null;
+      }>(`/platform/organizations/${item.id}/suspend`, "POST", {});
       await refresh();
-      setMessage("Company WhatsApp connection removed.");
+      setMessage(
+        result.metaRevoked
+          ? `${item.name} suspended and Meta access revoked.`
+          : `${item.name} suspended. Meta revocation still needs attention: ${result.revocationError}`,
+      );
+    });
+  }
+  function reactivateOrganization(item: PlatformOrganization) {
+    const expiresOn = licenseDates[item.id];
+    if (!expiresOn) {
+      setMessage("Choose a license expiry date first.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `Restore ERP access for ${item.trade_name || item.name} through ${expiresOn}?`,
+      )
+    )
+      return;
+    void run(async () => {
+      await api(`/platform/organizations/${item.id}/reactivate`, "POST", {
+        expiresOn,
+      });
+      await refresh();
+      setMessage(
+        `${item.name} access restored through ${expiresOn}. The shop will need to reconnect WhatsApp if its Meta access was revoked.`,
+      );
+    });
+  }
+  function revokeOrganizationWhatsApp(item: PlatformOrganization) {
+    if (
+      !window.confirm(
+        `Disable WhatsApp for ${item.trade_name || item.name} and ask Meta to revoke its permissions?`,
+      )
+    )
+      return;
+    void run(async () => {
+      const result = await api<{
+        metaRevoked: boolean;
+        revocationError: string | null;
+      }>(`/platform/organizations/${item.id}/revoke-whatsapp`, "POST", {});
+      await refresh();
+      setMessage(
+        result.metaRevoked
+          ? `${item.name} WhatsApp access revoked.`
+          : `WhatsApp was disabled at Velrona, but Meta revocation needs attention: ${result.revocationError}`,
+      );
     });
   }
   function downloadGstCsv() {
@@ -1069,7 +1172,12 @@ export default function Home() {
     Number(invoice.paid_minor),
   );
   const customerCount = parties.filter((p) => p.kind === "customer").length;
-  const nav = moduleTabs;
+  const nav = platformAdmin
+    ? [...moduleTabs, { key: "platform" as const, label: "Platform admin" }]
+    : moduleTabs;
+  const visibleNavGroups = platformAdmin
+    ? [...navGroups, { label: "PLATFORM", items: ["platform" as Tab] }]
+    : navGroups;
   const pendingCount = invoices.filter(
     (invoice) => invoice.status === "issued",
   ).length;
@@ -1207,7 +1315,7 @@ export default function Home() {
           </span>
         </div>
         <nav aria-label="Main navigation" className="sidebar-navigation">
-          {navGroups.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div className="nav-group" key={group.label}>
               <div className="nav-caption">{group.label}</div>
               {group.items.map((key) => {
@@ -2646,47 +2754,67 @@ export default function Home() {
                 ) : (
                   <div className="whatsapp-connection-summary">
                     <span className="whatsapp-ready not-ready">
-                      Not connected
+                      {whatsAppConnection?.revocation_pending
+                        ? "Disabled · Meta revocation pending"
+                        : "Not connected"}
                     </span>
+                    {whatsAppConnection?.revocation_error && (
+                      <p className="error-text">
+                        Meta could not confirm access removal:{" "}
+                        {whatsAppConnection.revocation_error}
+                      </p>
+                    )}
                     <p className="muted">
                       Customers will see the name registered to the connected
                       WhatsApp Business number. Connect this shop’s own number
                       so its invoices use its brand.
                     </p>
-                    {(!whatsAppConnection?.embedded_signup_ready ||
-                      !process.env.NEXT_PUBLIC_META_APP_ID ||
-                      !process.env.NEXT_PUBLIC_META_CONFIG_ID) && (
-                      <div className="whatsapp-note">
-                        <strong>
-                          Meta setup is required before connecting.
-                        </strong>
-                        <p>
-                          Configure API environment values:{" "}
-                          {[
-                            ...(whatsAppConnection?.signup_missing || []),
-                            ...(!process.env.NEXT_PUBLIC_META_APP_ID
-                              ? ["NEXT_PUBLIC_META_APP_ID"]
-                              : []),
-                            ...(!process.env.NEXT_PUBLIC_META_CONFIG_ID
-                              ? ["NEXT_PUBLIC_META_CONFIG_ID"]
-                              : []),
-                          ].join(", ") || "check Meta app configuration"}
-                          .
-                        </p>
-                      </div>
+                    {whatsAppConnection?.revocation_pending ? (
+                      <button
+                        className="secondary-action"
+                        disabled={busy}
+                        onClick={disconnectShopWhatsApp}
+                      >
+                        Retry Meta revocation
+                      </button>
+                    ) : (
+                      <>
+                        {(!whatsAppConnection?.embedded_signup_ready ||
+                          !process.env.NEXT_PUBLIC_META_APP_ID ||
+                          !process.env.NEXT_PUBLIC_META_CONFIG_ID) && (
+                          <div className="whatsapp-note">
+                            <strong>
+                              Meta setup is required before connecting.
+                            </strong>
+                            <p>
+                              Configure API environment values:{" "}
+                              {[
+                                ...(whatsAppConnection?.signup_missing || []),
+                                ...(!process.env.NEXT_PUBLIC_META_APP_ID
+                                  ? ["NEXT_PUBLIC_META_APP_ID"]
+                                  : []),
+                                ...(!process.env.NEXT_PUBLIC_META_CONFIG_ID
+                                  ? ["NEXT_PUBLIC_META_CONFIG_ID"]
+                                  : []),
+                              ].join(", ") || "check Meta app configuration"}
+                              .
+                            </p>
+                          </div>
+                        )}
+                        <button
+                          className="primary"
+                          disabled={
+                            busy ||
+                            !whatsAppConnection?.embedded_signup_ready ||
+                            !process.env.NEXT_PUBLIC_META_APP_ID ||
+                            !process.env.NEXT_PUBLIC_META_CONFIG_ID
+                          }
+                          onClick={connectShopWhatsApp}
+                        >
+                          Connect WhatsApp Business →
+                        </button>
+                      </>
                     )}
-                    <button
-                      className="primary"
-                      disabled={
-                        busy ||
-                        !whatsAppConnection?.embedded_signup_ready ||
-                        !process.env.NEXT_PUBLIC_META_APP_ID ||
-                        !process.env.NEXT_PUBLIC_META_CONFIG_ID
-                      }
-                      onClick={connectShopWhatsApp}
-                    >
-                      Connect WhatsApp Business →
-                    </button>
                   </div>
                 )}
               </section>
@@ -2732,6 +2860,134 @@ export default function Home() {
                 </p>
               </section>
             </div>
+          )}
+          {tab === "platform" && platformAdmin && (
+            <section className="panel list-panel report-list">
+              <div className="panel-heading">
+                <div>
+                  <h2>Company access control</h2>
+                  <p className="muted">
+                    Suspend a workspace to block all ERP API access and billing
+                    messages. WhatsApp revocation is attempted with Meta; failed
+                    attempts remain disabled in Velrona and can be retried here.
+                  </p>
+                </div>
+                <span className="panel-icon">⌘</span>
+              </div>
+              <div className="report-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Company</th>
+                      <th>License</th>
+                      <th>Expires</th>
+                      <th>WhatsApp</th>
+                      <th>Control</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {platformOrganizations.map((item) => (
+                      <tr key={item.id}>
+                        <td>
+                          <strong>{item.trade_name || item.name}</strong>
+                          <small className="muted">{item.name}</small>
+                        </td>
+                        <td>
+                          <span
+                            className={`whatsapp-ready ${item.license_status === "suspended" ? "not-ready" : "ready"}`}
+                          >
+                            {item.license_status}
+                          </span>
+                        </td>
+                        <td>
+                          {new Date(item.expires_at).toLocaleDateString()}
+                        </td>
+                        <td>
+                          {item.display_phone_number ? (
+                            <>
+                              <span>{item.display_phone_number}</span>
+                              <small className="muted">
+                                {item.whatsapp_state}
+                              </small>
+                              {item.revocation_error && (
+                                <small className="error-text">
+                                  {item.revocation_error}
+                                </small>
+                              )}
+                            </>
+                          ) : (
+                            "Not connected"
+                          )}
+                        </td>
+                        <td>
+                          <div className="platform-actions">
+                            {item.license_status === "suspended" ? (
+                              <>
+                                <input
+                                  aria-label={`License expiry for ${item.name}`}
+                                  type="date"
+                                  min={localDateKey()}
+                                  value={licenseDates[item.id] || ""}
+                                  onChange={(event) =>
+                                    setLicenseDates((current) => ({
+                                      ...current,
+                                      [item.id]: event.target.value,
+                                    }))
+                                  }
+                                />
+                                <button
+                                  className="primary"
+                                  disabled={busy}
+                                  onClick={() => reactivateOrganization(item)}
+                                >
+                                  Restore access
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                className="secondary-action"
+                                disabled={busy}
+                                onClick={() => suspendOrganization(item)}
+                              >
+                                Suspend workspace
+                              </button>
+                            )}
+                            {item.display_phone_number &&
+                              item.whatsapp_state === "active" &&
+                              item.license_status !== "suspended" && (
+                                <button
+                                  className="secondary-action"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    revokeOrganizationWhatsApp(item)
+                                  }
+                                >
+                                  Revoke WhatsApp
+                                </button>
+                              )}
+                            {item.display_phone_number &&
+                              item.whatsapp_state !== "active" && (
+                                <button
+                                  className="secondary-action"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    revokeOrganizationWhatsApp(item)
+                                  }
+                                >
+                                  Retry Meta revoke
+                                </button>
+                              )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {!platformOrganizations.length && (
+                <p className="muted">No company workspaces found.</p>
+              )}
+            </section>
           )}
         </main>
       </div>
@@ -3488,6 +3744,12 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <path d="M20 11.5a8.5 8.5 0 0 1-12.7 7.4L3 20l1.1-4A8.5 8.5 0 1 1 20 11.5Z" />
         <path d="M8 8.5c.5 2.5 2 4 4.5 5" />
+      </>
+    ),
+    platform: (
+      <>
+        <path d="M12 3 20 7v5c0 5-3.4 8-8 9-4.6-1-8-4-8-9V7z" />
+        <path d="M9 12h6M12 9v6" />
       </>
     ),
   };

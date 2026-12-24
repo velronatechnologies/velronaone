@@ -196,12 +196,18 @@ CREATE TABLE IF NOT EXISTS finance.whatsapp_connections (
   business_id text,
   waba_id text NOT NULL,
   phone_number_id text NOT NULL,
+  meta_user_id text,
   display_phone_number text NOT NULL,
   display_name text NOT NULL,
   display_name_verified boolean NOT NULL DEFAULT false,
+  connection_state text NOT NULL DEFAULT 'active' CHECK (connection_state IN ('active', 'revocation_pending', 'revocation_failed')),
+  revocation_error text,
   access_token_ciphertext bytea NOT NULL,
   access_token_iv bytea NOT NULL,
   access_token_tag bytea NOT NULL,
   connected_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE finance.whatsapp_connections ADD COLUMN IF NOT EXISTS meta_user_id text;
+ALTER TABLE finance.whatsapp_connections ADD COLUMN IF NOT EXISTS connection_state text NOT NULL DEFAULT 'active';
+ALTER TABLE finance.whatsapp_connections ADD COLUMN IF NOT EXISTS revocation_error text;

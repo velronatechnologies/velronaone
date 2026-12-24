@@ -3,6 +3,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -15,6 +16,13 @@ import { AuthedRequest, AuthGuard } from "./auth";
 import { query } from "./db";
 
 type MessageType = "invoice" | "reminder" | "receipt";
+type StoredConnection = {
+  meta_user_id: string | null;
+  connection_state: "active" | "revocation_pending" | "revocation_failed";
+  access_token_ciphertext: Buffer;
+  access_token_iv: Buffer;
+  access_token_tag: Buffer;
+};
 type InvoiceMessage = {
   id: string;
   number: string;
@@ -60,6 +68,77 @@ function decryptToken(ciphertext: Buffer, iv: Buffer, tag: Buffer) {
     decipher.update(ciphertext),
     decipher.final(),
   ]).toString("utf8");
+}
+
+async function revokeMetaPermissions(connection: StoredConnection) {
+  if (!connection.meta_user_id) {
+    throw new Error(
+      "Meta user ID was not saved for this connection. The shop owner must remove Velrona from Meta Business Integrations.",
+    );
+  }
+  const token = decryptToken(
+    connection.access_token_ciphertext,
+    connection.access_token_iv,
+    connection.access_token_tag,
+  );
+  const apiVersion = process.env.WHATSAPP_GRAPH_API_VERSION || "v23.0";
+  for (const permission of [
+    "whatsapp_business_management",
+    "whatsapp_business_messaging",
+  ]) {
+    const response = await fetch(
+      `https://graph.facebook.com/${apiVersion}/${connection.meta_user_id}/permissions/${permission}`,
+      {
+        method: "DELETE",
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    const data = (await response.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string; code?: number };
+    };
+    if (!response.ok || data.success !== true) {
+      throw new Error(
+        data.error?.message || `Meta did not confirm revoking ${permission}.`,
+      );
+    }
+  }
+}
+
+async function disableAndRevokeWhatsApp(organizationId: string) {
+  const connection = (
+    await query<StoredConnection>(
+      `SELECT meta_user_id,connection_state,access_token_ciphertext,access_token_iv,access_token_tag
+       FROM finance.whatsapp_connections WHERE organization_id=$1`,
+      [organizationId],
+    )
+  ).rows[0];
+  if (!connection) return { connected: false, revoked: true, error: null };
+  await query(
+    `UPDATE finance.whatsapp_connections SET connection_state='revocation_pending',revocation_error=NULL,updated_at=now()
+     WHERE organization_id=$1`,
+    [organizationId],
+  );
+  try {
+    await revokeMetaPermissions(connection);
+    await query(
+      "DELETE FROM finance.whatsapp_connections WHERE organization_id=$1",
+      [organizationId],
+    );
+    return { connected: false, revoked: true, error: null };
+  } catch (error) {
+    const message =
+      error instanceof Error
+        ? error.message.slice(0, 500)
+        : "Meta revocation could not be confirmed.";
+    await query(
+      `UPDATE finance.whatsapp_connections SET connection_state='revocation_failed',revocation_error=$2,updated_at=now()
+       WHERE organization_id=$1`,
+      [organizationId, message],
+    );
+    return { connected: false, revoked: false, error: message };
+  }
 }
 
 @Controller("finance/invoices")
@@ -140,11 +219,17 @@ export class WhatsAppController {
         access_token_iv: Buffer;
         access_token_tag: Buffer;
         phone_number_id: string;
+        connection_state: "active" | "revocation_pending" | "revocation_failed";
       }>(
-        "SELECT access_token_ciphertext,access_token_iv,access_token_tag,phone_number_id FROM finance.whatsapp_connections WHERE organization_id=$1",
+        "SELECT access_token_ciphertext,access_token_iv,access_token_tag,phone_number_id,connection_state FROM finance.whatsapp_connections WHERE organization_id=$1",
         [organizationId],
       )
     ).rows[0];
+    if (connection && connection.connection_state !== "active") {
+      throw new ServiceUnavailableException(
+        "This WhatsApp connection is disabled while Meta access revocation is pending. Retry disconnect or ask the shop owner to remove Velrona in Meta Business Integrations.",
+      );
+    }
     const token = connection
       ? decryptToken(
           connection.access_token_ciphertext,
@@ -279,8 +364,10 @@ export class WhatsAppStatusController {
         display_phone_number: string;
         display_name_verified: boolean;
         connected_at: Date;
+        connection_state: "active" | "revocation_pending" | "revocation_failed";
+        revocation_error: string | null;
       }>(
-        "SELECT display_name,display_phone_number,display_name_verified,connected_at FROM finance.whatsapp_connections WHERE organization_id=$1",
+        "SELECT display_name,display_phone_number,display_name_verified,connected_at,connection_state,revocation_error FROM finance.whatsapp_connections WHERE organization_id=$1",
         [req.principal.organizationId],
       )
     ).rows[0];
@@ -305,11 +392,22 @@ export class WhatsAppStatusController {
     )
       signupMissing.push("WHATSAPP_ENCRYPTION_KEY (must be 64 hex characters)");
     return {
-      ready: Boolean(connection) ? templateMissing.length === 0 : legacyReady,
+      ready: connection
+        ? connection.connection_state === "active" &&
+          templateMissing.length === 0
+        : legacyReady,
       missing: connection
-        ? templateMissing
+        ? connection.connection_state === "active"
+          ? templateMissing
+          : ["WhatsApp access disabled; Meta revocation needs attention"]
         : required.filter((name) => !process.env[name]?.trim()),
-      connected: Boolean(connection),
+      connected: Boolean(
+        connection && connection.connection_state === "active",
+      ),
+      revocation_pending: Boolean(
+        connection && connection.connection_state !== "active",
+      ),
+      revocation_error: connection?.revocation_error || null,
       display_name: connection?.display_name || null,
       display_phone_number: connection?.display_phone_number || null,
       display_name_verified: connection?.display_name_verified || false,
@@ -421,6 +519,18 @@ export class WhatsAppStatusController {
         `Meta did not confirm this shop number: ${error instanceof Error ? error.message : "verification failed"}`,
       );
     }
+    const metaMeUrl = new URL(`https://graph.facebook.com/${apiVersion}/me`);
+    metaMeUrl.searchParams.set("fields", "id");
+    const metaMeResponse = await fetch(metaMeUrl, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15000),
+    });
+    const metaMe = (await metaMeResponse.json()) as { id?: string };
+    if (!metaMeResponse.ok || !metaMe.id || !/^\d{5,32}$/.test(metaMe.id)) {
+      throw new BadRequestException(
+        "Meta did not return a revocable account ID for this WhatsApp connection.",
+      );
+    }
     const org = (
       await query<{ name: string; trade_name: string | null }>(
         "SELECT name,trade_name FROM core.organizations WHERE id=$1",
@@ -431,10 +541,28 @@ export class WhatsAppStatusController {
     const encrypted = encryptToken(token);
     const displayName =
       phone.verified_name?.trim() || org.trade_name || org.name;
+    const previous = (
+      await query<StoredConnection>(
+        `SELECT meta_user_id,connection_state,access_token_ciphertext,access_token_iv,access_token_tag
+         FROM finance.whatsapp_connections WHERE organization_id=$1`,
+        [req.principal.organizationId],
+      )
+    ).rows[0];
+    if (previous) {
+      const revoked = await disableAndRevokeWhatsApp(
+        req.principal.organizationId,
+      );
+      if (!revoked.revoked) {
+        throw new ServiceUnavailableException(
+          `The old WhatsApp connection is disabled, but Meta revocation could not be confirmed: ${revoked.error}`,
+        );
+      }
+    }
     const saved = await query(
-      `INSERT INTO finance.whatsapp_connections(organization_id,business_id,waba_id,phone_number_id,display_phone_number,display_name,display_name_verified,access_token_ciphertext,access_token_iv,access_token_tag)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+      `INSERT INTO finance.whatsapp_connections(organization_id,business_id,waba_id,phone_number_id,meta_user_id,display_phone_number,display_name,display_name_verified,access_token_ciphertext,access_token_iv,access_token_tag)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
        ON CONFLICT(organization_id) DO UPDATE SET business_id=EXCLUDED.business_id,waba_id=EXCLUDED.waba_id,phone_number_id=EXCLUDED.phone_number_id,
+       meta_user_id=EXCLUDED.meta_user_id,connection_state='active',revocation_error=NULL,
        display_phone_number=EXCLUDED.display_phone_number,display_name=EXCLUDED.display_name,display_name_verified=EXCLUDED.display_name_verified,
        access_token_ciphertext=EXCLUDED.access_token_ciphertext,access_token_iv=EXCLUDED.access_token_iv,access_token_tag=EXCLUDED.access_token_tag,updated_at=now()
        RETURNING display_name,display_phone_number,display_name_verified,connected_at`,
@@ -443,6 +571,7 @@ export class WhatsAppStatusController {
         body.businessId || null,
         body.wabaId,
         body.phoneNumberId,
+        metaMe.id,
         phone.display_phone_number || "",
         displayName,
         Boolean(phone.verified_name),
@@ -456,11 +585,108 @@ export class WhatsAppStatusController {
 
   @Post("disconnect")
   async disconnect(@Req() req: AuthedRequest) {
-    await query(
-      "DELETE FROM finance.whatsapp_connections WHERE organization_id=$1",
-      [req.principal.organizationId],
+    const result = await disableAndRevokeWhatsApp(req.principal.organizationId);
+    if (!result.revoked) {
+      throw new ServiceUnavailableException(
+        `The number is disabled in Velrona, but Meta revocation could not be confirmed: ${result.error}`,
+      );
+    }
+    return { disconnected: true, metaRevoked: true };
+  }
+}
+
+type PlatformOrganization = {
+  id: string;
+  name: string;
+  trade_name: string | null;
+  license_status: "trial" | "active" | "suspended";
+  expires_at: Date;
+  display_phone_number: string | null;
+  whatsapp_state: "active" | "revocation_pending" | "revocation_failed" | null;
+  revocation_error: string | null;
+};
+
+@Controller("platform/organizations")
+@UseGuards(AuthGuard)
+export class PlatformOrganizationController {
+  @Get()
+  async list(@Req() req: AuthedRequest) {
+    if (!req.principal.platformAdmin)
+      throw new ForbiddenException(
+        "Velrona platform admin access is required.",
+      );
+    return (
+      await query<PlatformOrganization>(
+        `SELECT o.id,o.name,o.trade_name,l.status AS license_status,l.expires_at,
+        w.display_phone_number,w.connection_state AS whatsapp_state,w.revocation_error
+       FROM core.organizations o JOIN core.licenses l ON l.organization_id=o.id
+       LEFT JOIN finance.whatsapp_connections w ON w.organization_id=o.id
+       ORDER BY o.created_at DESC`,
+      )
+    ).rows;
+  }
+
+  @Post(":id/suspend")
+  async suspend(@Req() req: AuthedRequest, @Param("id") id: string) {
+    if (!req.principal.platformAdmin)
+      throw new ForbiddenException(
+        "Velrona platform admin access is required.",
+      );
+    const license = await query(
+      "UPDATE core.licenses SET status='suspended' WHERE organization_id=$1 RETURNING organization_id",
+      [id],
     );
-    return { disconnected: true };
+    if (!license.rowCount)
+      throw new NotFoundException("Company license not found");
+    const revoke = await disableAndRevokeWhatsApp(id);
+    return {
+      status: "suspended",
+      metaRevoked: revoke.revoked,
+      revocationError: revoke.error,
+    };
+  }
+
+  @Post(":id/reactivate")
+  async reactivate(
+    @Req() req: AuthedRequest,
+    @Param("id") id: string,
+    @Body() body: { expiresOn?: string },
+  ) {
+    if (!req.principal.platformAdmin)
+      throw new ForbiddenException(
+        "Velrona platform admin access is required.",
+      );
+    if (
+      !body.expiresOn ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(body.expiresOn) ||
+      !Number.isFinite(Date.parse(`${body.expiresOn}T00:00:00Z`))
+    ) {
+      throw new BadRequestException("Choose a valid license expiration date.");
+    }
+    const result = await query(
+      `UPDATE core.licenses SET status='active',expires_at=(($2::date + interval '1 day')::timestamptz)
+       WHERE organization_id=$1 RETURNING organization_id,status,expires_at`,
+      [id, body.expiresOn],
+    );
+    if (!result.rowCount)
+      throw new NotFoundException("Company license not found");
+    return result.rows[0];
+  }
+
+  @Post(":id/revoke-whatsapp")
+  async revokeWhatsApp(@Req() req: AuthedRequest, @Param("id") id: string) {
+    if (!req.principal.platformAdmin)
+      throw new ForbiddenException(
+        "Velrona platform admin access is required.",
+      );
+    const organization = await query(
+      "SELECT 1 FROM core.organizations WHERE id=$1",
+      [id],
+    );
+    if (!organization.rowCount)
+      throw new NotFoundException("Company workspace not found");
+    const result = await disableAndRevokeWhatsApp(id);
+    return { metaRevoked: result.revoked, revocationError: result.error };
   }
 }
 

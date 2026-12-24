@@ -1902,6 +1902,32 @@ tbody tr:hover {
 .invoice-line-row {
   border-color: var(--line);
 }
+.platform-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 230px;
+}
+.platform-actions input[type="date"] {
+  min-width: 145px;
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  color: var(--ink);
+  background: #fff;
+}
+.data-table td small {
+  display: block;
+  margin-top: 4px;
+}
+.error-text {
+  display: block;
+  color: #b42318;
+  font-size: 12px;
+  line-height: 1.4;
+}
 .invoice-toolbar .invoice-search,
 .invoice-search,
 .invoice-search input,
