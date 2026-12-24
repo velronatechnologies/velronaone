@@ -2561,3 +2561,11 @@ tbody tr:hover {
     grid-template-columns: 1fr;
   }
 }
+
+/* Keep the approved dashboard layout with consistent Anek typography. */
+*,
+*::before,
+*::after {
+  font-family: "Anek Latin", sans-serif !important;
+  letter-spacing: normal !important;
+}
