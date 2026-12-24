@@ -53,6 +53,13 @@ CREATE TABLE IF NOT EXISTS core.parties (
 );
 ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS phone_e164 text;
 ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS whatsapp_opt_in_at timestamptz;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS gstin text;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS address_line1 text;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS address_line2 text;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS city text;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS state text;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS postal_code text;
+ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS country_code char(2) NOT NULL DEFAULT 'IN';
 
 CREATE TABLE IF NOT EXISTS finance.accounts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -89,8 +96,52 @@ ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS cgst_rate_bps integer NOT 
 ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS cgst_minor bigint NOT NULL DEFAULT 0;
 ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS sgst_rate_bps integer NOT NULL DEFAULT 0;
 ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS sgst_minor bigint NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS igst_rate_bps integer NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS igst_minor bigint NOT NULL DEFAULT 0;
 UPDATE finance.invoices SET taxable_minor=total_minor
   WHERE taxable_minor=0 AND discount_minor=0 AND cgst_minor=0 AND sgst_minor=0 AND total_minor>0;
+
+CREATE TABLE IF NOT EXISTS finance.credit_notes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  invoice_id uuid NOT NULL,
+  number text NOT NULL,
+  reason text NOT NULL,
+  taxable_minor bigint NOT NULL CHECK (taxable_minor > 0),
+  cgst_minor bigint NOT NULL DEFAULT 0 CHECK (cgst_minor >= 0),
+  sgst_minor bigint NOT NULL DEFAULT 0 CHECK (sgst_minor >= 0),
+  igst_minor bigint NOT NULL DEFAULT 0 CHECK (igst_minor >= 0),
+  total_minor bigint NOT NULL CHECK (total_minor > 0),
+  issued_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, number),
+  FOREIGN KEY (organization_id, invoice_id) REFERENCES finance.invoices(organization_id, id)
+);
+CREATE INDEX IF NOT EXISTS credit_notes_invoice_idx ON finance.credit_notes(organization_id, invoice_id, issued_at DESC);
+
+CREATE TABLE IF NOT EXISTS finance.recurring_invoices (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  customer_id uuid NOT NULL,
+  name text NOT NULL,
+  frequency text NOT NULL CHECK (frequency IN ('monthly', 'yearly')),
+  next_invoice_date date NOT NULL,
+  due_days integer NOT NULL DEFAULT 30 CHECK (due_days BETWEEN 0 AND 365),
+  invoice_number_prefix text NOT NULL,
+  next_number integer NOT NULL DEFAULT 1 CHECK (next_number > 0),
+  currency char(3) NOT NULL,
+  sac_code text,
+  reverse_charge boolean NOT NULL DEFAULT false,
+  discount_minor bigint NOT NULL DEFAULT 0 CHECK (discount_minor >= 0),
+  cgst_rate_bps integer NOT NULL DEFAULT 0 CHECK (cgst_rate_bps BETWEEN 0 AND 10000),
+  sgst_rate_bps integer NOT NULL DEFAULT 0 CHECK (sgst_rate_bps BETWEEN 0 AND 10000),
+  igst_rate_bps integer NOT NULL DEFAULT 0 CHECK (igst_rate_bps BETWEEN 0 AND 10000),
+  lines jsonb NOT NULL,
+  active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (organization_id, customer_id) REFERENCES core.parties(organization_id, id)
+);
+ALTER TABLE finance.recurring_invoices ADD COLUMN IF NOT EXISTS igst_rate_bps integer NOT NULL DEFAULT 0 CHECK (igst_rate_bps BETWEEN 0 AND 10000);
+CREATE INDEX IF NOT EXISTS recurring_invoices_due_idx ON finance.recurring_invoices(next_invoice_date) WHERE active;
 CREATE TABLE IF NOT EXISTS finance.invoice_lines (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id uuid NOT NULL,

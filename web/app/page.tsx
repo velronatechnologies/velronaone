@@ -9,6 +9,13 @@ type Party = {
   email: string | null;
   phone_e164?: string | null;
   whatsapp_opt_in_at?: string | null;
+  gstin?: string | null;
+  address_line1?: string | null;
+  address_line2?: string | null;
+  city?: string | null;
+  state?: string | null;
+  postal_code?: string | null;
+  country_code?: string;
 };
 type Account = { id: string; code: string; name: string; type: string };
 type OrganizationProfile = {
@@ -27,9 +34,10 @@ type OrganizationProfile = {
 };
 type Invoice = {
   id: string;
+  customer_id?: string;
   number: string;
   customer: string;
-  status: "draft" | "issued" | "paid";
+  status: "draft" | "issued" | "paid" | "credited";
   currency: string;
   total_minor: string;
   paid_minor: string;
@@ -45,12 +53,22 @@ type Invoice = {
   cgst_minor?: string;
   sgst_rate_bps?: number;
   sgst_minor?: string;
+  igst_rate_bps?: number;
+  igst_minor?: string;
+  credited_minor?: string;
 };
 type Detail = Invoice & {
   customer_name: string;
   customer_email: string | null;
   customer_phone_e164: string | null;
   customer_whatsapp_opt_in_at: string | null;
+  customer_gstin: string | null;
+  customer_address_line1: string | null;
+  customer_address_line2: string | null;
+  customer_city: string | null;
+  customer_state: string | null;
+  customer_postal_code: string | null;
+  customer_country_code: string | null;
   lines: { description: string; quantity: number; unit_price_minor: string }[];
   payments: {
     id: string;
@@ -58,7 +76,46 @@ type Detail = Invoice & {
     reference: string;
     payment_mode: string;
   }[];
+  credits: CreditNote[];
   whatsappMessages: WhatsAppHistory[];
+};
+type CreditNote = {
+  id: string;
+  number: string;
+  reason: string;
+  total_minor: string;
+  issued_at: string;
+  invoice_number?: string;
+  customer?: string;
+  currency?: string;
+};
+type RecurringInvoice = {
+  id: string;
+  name: string;
+  customer: string;
+  frequency: "monthly" | "yearly";
+  next_invoice_date: string;
+  due_days: number;
+  invoice_number_prefix: string;
+  next_number: number;
+  currency: string;
+  active: boolean;
+};
+type GstReportRow = {
+  document_type?: string;
+  number: string;
+  customer: string;
+  customer_gstin: string | null;
+  invoice_date: string;
+  currency: string;
+  taxable_minor: string;
+  cgst_minor: string;
+  sgst_minor: string;
+  igst_minor: string;
+  total_minor: string;
+  status: string;
+  reverse_charge: boolean;
+  sac_code: string | null;
 };
 type WhatsAppHistory = {
   id: string;
@@ -67,17 +124,32 @@ type WhatsAppHistory = {
   error_code: string | null;
   created_at: string;
 };
-type Tab = "overview" | "invoices" | "customers" | "accounts";
+type Tab =
+  | "overview"
+  | "invoices"
+  | "customers"
+  | "accounts"
+  | "recurring"
+  | "credit-notes"
+  | "reminders"
+  | "reports";
 const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
   { key: "invoices", label: "Invoices" },
   { key: "customers", label: "Customers" },
   { key: "accounts", label: "Chart of accounts" },
+  { key: "recurring", label: "Recurring invoices" },
+  { key: "credit-notes", label: "Credit notes" },
+  { key: "reminders", label: "Payment reminders" },
+  { key: "reports", label: "GST reports" },
 ];
 const navGroups: { label: string; items: Tab[] }[] = [
   { label: "OVERVIEW", items: ["overview"] },
-  { label: "SALES", items: ["invoices", "customers"] },
-  { label: "FINANCE", items: ["accounts"] },
+  {
+    label: "SALES",
+    items: ["invoices", "customers", "recurring", "credit-notes", "reminders"],
+  },
+  { label: "FINANCE", items: ["accounts", "reports"] },
 ];
 
 function money(minor: string | number, currency = "USD") {
@@ -157,6 +229,15 @@ export default function Home() {
   );
   const [parties, setParties] = useState<Party[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
+  const [creditNotes, setCreditNotes] = useState<CreditNote[]>([]);
+  const [recurringInvoices, setRecurringInvoices] = useState<
+    RecurringInvoice[]
+  >([]);
+  const [gstRows, setGstRows] = useState<GstReportRow[]>([]);
+  const [reportFrom, setReportFrom] = useState(
+    `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}-01`,
+  );
+  const [reportTo, setReportTo] = useState(localDateKey());
   const [selected, setSelected] = useState<Detail | null>(null);
   const [whatsAppMissing, setWhatsAppMissing] = useState<string[]>([]);
   const [message, setMessage] = useState("");
@@ -202,23 +283,37 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     if (!token) return;
+    const generated = await api<{ created?: { number: string }[] }>(
+      "/finance/recurring/run-due",
+      "POST",
+    ).catch(() => ({ created: [] }));
+    if (generated.created?.length)
+      setMessage(
+        `${generated.created.length} recurring invoice${generated.created.length === 1 ? "" : "s"} generated.`,
+      );
     const [
       nextOrganization,
       nextAccounts,
       nextParties,
       nextInvoices,
       whatsAppStatus,
+      nextCredits,
+      nextRecurring,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
       api<Account[]>("/finance/accounts"),
       api<Party[]>("/parties"),
       api<Invoice[]>("/finance/invoices"),
       api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
+      api<CreditNote[]>("/finance/credit-notes"),
+      api<RecurringInvoice[]>("/finance/recurring"),
     ]);
     setAccounts(nextAccounts);
     setOrganization(nextOrganization);
     setParties(nextParties);
     setInvoices(nextInvoices);
+    setCreditNotes(nextCredits);
+    setRecurringInvoices(nextRecurring);
     setWhatsAppMissing(whatsAppStatus.missing);
   }, [api, token]);
 
@@ -292,6 +387,13 @@ export default function Home() {
         name: field(data, "name"),
         email: field(data, "email") || undefined,
         phoneE164: field(data, "phone") || undefined,
+        gstin: field(data, "gstin").toUpperCase() || undefined,
+        addressLine1: field(data, "addressLine1") || undefined,
+        addressLine2: field(data, "addressLine2") || undefined,
+        city: field(data, "city") || undefined,
+        state: field(data, "state") || undefined,
+        postalCode: field(data, "postalCode") || undefined,
+        countryCode: field(data, "countryCode").toUpperCase() || "IN",
         whatsappOptIn: data.get("whatsappOptIn") === "on",
       });
       await refresh();
@@ -323,6 +425,7 @@ export default function Home() {
       const discount = discountValue ? Number(discountValue) : 0;
       const cgstPercent = Number(field(data, "cgstPercent"));
       const sgstPercent = Number(field(data, "sgstPercent"));
+      const igstPercent = Number(field(data, "igstPercent"));
       if (
         !Number.isFinite(discount) ||
         discount < 0 ||
@@ -331,7 +434,7 @@ export default function Home() {
         throw new Error("Enter a discount with up to two decimal places.");
       }
       if (
-        ![cgstPercent, sgstPercent].every(
+        ![cgstPercent, sgstPercent, igstPercent].every(
           (rate) => Number.isFinite(rate) && rate >= 0 && rate <= 100,
         )
       ) {
@@ -367,8 +470,9 @@ export default function Home() {
         sacCode: field(data, "sacCode").toUpperCase() || undefined,
         reverseCharge: data.get("reverseCharge") === "on",
         discountMinor: Math.round(discount * 100),
-        cgstRateBps: Math.round(cgstPercent * 100),
-        sgstRateBps: Math.round(sgstPercent * 100),
+        cgstRateBps: igstPercent > 0 ? 0 : Math.round(cgstPercent * 100),
+        sgstRateBps: igstPercent > 0 ? 0 : Math.round(sgstPercent * 100),
+        igstRateBps: Math.round(igstPercent * 100),
         lines,
       });
       await refresh();
@@ -377,6 +481,130 @@ export default function Home() {
       setInvoiceLineCount(1);
       setMessage("Draft invoice created.");
     });
+  }
+  function createRecurring(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const price = Number(field(data, "price"));
+      const discount = Number(field(data, "discount") || "0");
+      const cgst = Number(field(data, "cgstPercent") || "0");
+      const sgst = Number(field(data, "sgstPercent") || "0");
+      const igst = Number(field(data, "igstPercent") || "0");
+      if (
+        ![price, discount, cgst, sgst, igst].every(Number.isFinite) ||
+        price <= 0 ||
+        discount < 0
+      )
+        throw new Error("Enter valid recurring invoice amounts and tax rates.");
+      const created = await api<RecurringInvoice>(
+        "/finance/recurring",
+        "POST",
+        {
+          customerId: field(data, "customerId"),
+          name: field(data, "name"),
+          frequency: field(data, "frequency"),
+          nextInvoiceDate: field(data, "nextInvoiceDate"),
+          dueDays: Number(field(data, "dueDays")),
+          invoiceNumberPrefix: field(data, "prefix"),
+          currency: field(data, "currency"),
+          discountMinor: Math.round(discount * 100),
+          cgstRateBps: igst > 0 ? 0 : Math.round(cgst * 100),
+          sgstRateBps: igst > 0 ? 0 : Math.round(sgst * 100),
+          igstRateBps: Math.round(igst * 100),
+          lines: [
+            {
+              description: field(data, "description"),
+              quantity: Number(field(data, "quantity")),
+              unitPriceMinor: Math.round(price * 100),
+            },
+          ],
+        },
+      );
+      await refresh();
+      form.reset();
+      setMessage(`Recurring schedule “${created.name}” saved.`);
+    });
+  }
+  function createCreditNote(
+    event: FormEvent<HTMLFormElement>,
+    invoice: Detail,
+  ) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const amount = Number(field(data, "creditAmount"));
+      if (
+        !Number.isFinite(amount) ||
+        amount <= 0 ||
+        Math.round(amount * 100) !== amount * 100
+      )
+        throw new Error(
+          "Enter a positive credit amount with at most two decimals.",
+        );
+      await api(`/finance/invoices/${invoice.id}/credit-notes`, "POST", {
+        number: field(data, "creditNumber"),
+        reason: field(data, "creditReason"),
+        amountMinor: Math.round(amount * 100),
+      });
+      await refresh();
+      await openInvoice(invoice.id);
+      form.reset();
+      setMessage("Credit note issued.");
+    });
+  }
+  async function loadGstReport() {
+    const rows = await api<GstReportRow[]>(
+      `/finance/reports/gst?from=${reportFrom}&to=${reportTo}`,
+    );
+    setGstRows(rows);
+  }
+  function downloadGstCsv() {
+    const columns: (keyof GstReportRow)[] = [
+      "document_type",
+      "number",
+      "customer",
+      "customer_gstin",
+      "invoice_date",
+      "currency",
+      "sac_code",
+      "taxable_minor",
+      "cgst_minor",
+      "sgst_minor",
+      "igst_minor",
+      "total_minor",
+      "status",
+      "reverse_charge",
+    ];
+    const csv = [
+      columns.join(","),
+      ...gstRows.map((row) =>
+        columns
+          .map(
+            (key) => `"${String(row[key] ?? "invoice").replaceAll('"', '""')}"`,
+          )
+          .join(","),
+      ),
+    ].join("\r\n");
+    const url = URL.createObjectURL(
+      new Blob([csv], { type: "text/csv;charset=utf-8" }),
+    );
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `velrona-gst-sales-${reportFrom}-${reportTo}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+  function emailInvoice(invoice: Detail) {
+    const subject = encodeURIComponent(
+      `Invoice ${invoice.number} from ${organization?.trade_name || organization?.name || "Velrona One"}`,
+    );
+    const body = encodeURIComponent(
+      `Hello ${invoice.customer_name},\n\nPlease find invoice ${invoice.number} for ${money(invoice.total_minor, invoice.currency)}.\nDue date: ${invoiceDueLabel(invoice.due_at)}.\n\nDownload the invoice PDF from Velrona One and attach it before sending this email.\n\nRegards,\n${organization?.trade_name || organization?.name || ""}`,
+    );
+    window.location.href = `mailto:${encodeURIComponent(invoice.customer_email || "")}?subject=${subject}&body=${body}`;
   }
   async function openInvoice(id: string) {
     const [invoice, whatsappMessages] = await Promise.all([
@@ -644,7 +872,10 @@ export default function Home() {
 
   const outstanding = totalsByCurrency(
     invoices,
-    (invoice) => Number(invoice.total_minor) - Number(invoice.paid_minor),
+    (invoice) =>
+      Number(invoice.total_minor) -
+      Number(invoice.paid_minor) -
+      Number(invoice.credited_minor || 0),
   );
   const paid = totalsByCurrency(invoices, (invoice) =>
     Number(invoice.paid_minor),
@@ -664,7 +895,10 @@ export default function Home() {
   );
   const overdue = totalsByCurrency(
     overdueInvoices,
-    (invoice) => Number(invoice.total_minor) - Number(invoice.paid_minor),
+    (invoice) =>
+      Number(invoice.total_minor) -
+      Number(invoice.paid_minor) -
+      Number(invoice.credited_minor || 0),
   );
   const issuedInvoices = invoices.filter(
     (invoice) => invoice.status === "issued",
@@ -903,7 +1137,15 @@ export default function Home() {
                     ? "Create invoices and keep payments on track."
                     : tab === "customers"
                       ? "Manage the people and businesses you bill."
-                      : "Organize your chart of accounts."}
+                      : tab === "accounts"
+                        ? "Organize your chart of accounts."
+                        : tab === "recurring"
+                          ? "Automate repeat billing with customer-specific schedules."
+                          : tab === "credit-notes"
+                            ? "Review adjustments issued against customer invoices."
+                            : tab === "reminders"
+                              ? "Follow up on open invoices and overdue balances."
+                              : "Review GST sales data and export a period report."}
               </p>
             </div>
             <div className="heading-actions">
@@ -1300,6 +1542,21 @@ export default function Home() {
                           required
                         />
                       </label>
+                      <label>
+                        IGST rate (%)
+                        <input
+                          name="igstPercent"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          defaultValue="0"
+                        />
+                        <small>
+                          Use IGST for inter-state supplies; it replaces CGST
+                          and SGST.
+                        </small>
+                      </label>
                       <label className="reverse-charge-field">
                         <input name="reverseCharge" type="checkbox" />
                         <span>Reverse charge applies</span>
@@ -1405,6 +1662,45 @@ export default function Home() {
                         pattern="\+[1-9][0-9]{7,14}"
                       />
                     </label>
+                    <label>
+                      GSTIN <small>optional · 15 characters</small>
+                      <input
+                        name="gstin"
+                        maxLength={15}
+                        placeholder="29ABCDE1234F1Z5"
+                      />
+                    </label>
+                    <label>
+                      Billing address <small>optional</small>
+                      <input name="addressLine1" placeholder="Street address" />
+                    </label>
+                    <label>
+                      Address line 2 <small>optional</small>
+                      <input
+                        name="addressLine2"
+                        placeholder="Building, unit, etc."
+                      />
+                    </label>
+                    <label>
+                      City
+                      <input name="city" />
+                    </label>
+                    <label>
+                      State / region
+                      <input name="state" />
+                    </label>
+                    <label>
+                      Postal code
+                      <input name="postalCode" />
+                    </label>
+                    <label>
+                      Country code
+                      <input
+                        name="countryCode"
+                        maxLength={2}
+                        defaultValue="IN"
+                      />
+                    </label>
                     <label className="consent-check">
                       <input name="whatsappOptIn" type="checkbox" />
                       Customer has agreed to WhatsApp messages
@@ -1443,6 +1739,7 @@ export default function Home() {
                         <div>
                           <strong>{p.name}</strong>
                           <small>{p.email || "No email added"}</small>
+                          {p.gstin && <small>GSTIN {p.gstin}</small>}
                         </div>
                         <span className="pill">Customer</span>
                       </div>
@@ -1529,6 +1826,505 @@ export default function Home() {
               </div>
             </>
           )}
+          {tab === "recurring" && (
+            <>
+              <div className="two-column">
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>New recurring invoice</h2>
+                      <p className="muted">
+                        Save a repeat schedule and generate invoices when each
+                        period is due.
+                      </p>
+                    </div>
+                    <span className="panel-icon">↻</span>
+                  </div>
+                  <form className="form-grid" onSubmit={createRecurring}>
+                    <label>
+                      Customer
+                      <select name="customerId" required defaultValue="">
+                        <option value="" disabled>
+                          Select a customer
+                        </option>
+                        {parties
+                          .filter((p) => p.kind === "customer")
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label>
+                      Schedule name
+                      <input
+                        name="name"
+                        placeholder="Monthly support plan"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Frequency
+                      <select name="frequency" defaultValue="monthly">
+                        <option value="monthly">Monthly</option>
+                        <option value="yearly">Yearly</option>
+                      </select>
+                    </label>
+                    <label>
+                      First invoice date
+                      <input
+                        name="nextInvoiceDate"
+                        type="date"
+                        min={dateAfterDays(0)}
+                        defaultValue={dateAfterDays(1)}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Invoice number prefix
+                      <input
+                        name="prefix"
+                        defaultValue="REC-"
+                        maxLength={30}
+                        required
+                      />
+                    </label>
+                    <label>
+                      Payment due after (days)
+                      <input
+                        name="dueDays"
+                        type="number"
+                        min="0"
+                        max="365"
+                        defaultValue="30"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Currency
+                      <select name="currency" defaultValue="INR">
+                        <option>INR</option>
+                        <option>USD</option>
+                        <option>EUR</option>
+                        <option>GBP</option>
+                      </select>
+                    </label>
+                    <label>
+                      Item description
+                      <input
+                        name="description"
+                        placeholder="Service or product"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Quantity
+                      <input
+                        name="quantity"
+                        type="number"
+                        min="1"
+                        step="1"
+                        defaultValue="1"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Unit price
+                      <input
+                        name="price"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Discount
+                      <input
+                        name="discount"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        defaultValue="0"
+                      />
+                    </label>
+                    <label>
+                      CGST rate (%)
+                      <input
+                        name="cgstPercent"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        defaultValue="0"
+                      />
+                    </label>
+                    <label>
+                      SGST rate (%)
+                      <input
+                        name="sgstPercent"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        defaultValue="0"
+                      />
+                    </label>
+                    <label>
+                      IGST rate (%)
+                      <input
+                        name="igstPercent"
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        defaultValue="0"
+                      />
+                      <small>Use IGST instead of CGST and SGST.</small>
+                    </label>
+                    <button
+                      className="primary full"
+                      disabled={busy || customerCount === 0}
+                    >
+                      Save recurring schedule →
+                    </button>
+                  </form>
+                </section>
+                <section className="panel insight">
+                  <div className="panel-heading">
+                    <h2>Schedule automation</h2>
+                  </div>
+                  <div className="steps">
+                    <div>
+                      <span>1</span>
+                      <div>
+                        <strong>Save your template</strong>
+                        <p>
+                          Set customer, cadence, tax and the line item to
+                          repeat.
+                        </p>
+                      </div>
+                    </div>
+                    <div>
+                      <span>2</span>
+                      <div>
+                        <strong>Generate when due</strong>
+                        <p>
+                          Due schedules generate on workspace sign in and
+                          refresh.
+                        </p>
+                      </div>
+                    </div>
+                    <div>
+                      <span>3</span>
+                      <div>
+                        <strong>Review and issue</strong>
+                        <p>
+                          Generated invoices are drafts so you can check them
+                          before issuing.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+              <div className="section-heading">
+                <div>
+                  <h2>Recurring schedules</h2>
+                  <p className="muted">
+                    {recurringInvoices.length} saved schedules
+                  </p>
+                </div>
+                <button
+                  className="secondary-action"
+                  onClick={() =>
+                    void run(async () => {
+                      const result = await api<{
+                        created: { number: string }[];
+                      }>("/finance/recurring/run-due", "POST");
+                      await refresh();
+                      setMessage(
+                        result.created.length
+                          ? `${result.created.length} recurring invoice${result.created.length === 1 ? "" : "s"} generated.`
+                          : "No recurring invoices are due today.",
+                      );
+                    })
+                  }
+                >
+                  Generate due invoices
+                </button>
+              </div>
+              <div className="panel list-panel">
+                {recurringInvoices.length ? (
+                  recurringInvoices.map((schedule) => (
+                    <div className="list-row" key={schedule.id}>
+                      <span className="account-code">↻</span>
+                      <div>
+                        <strong>{schedule.name}</strong>
+                        <small>
+                          {schedule.customer} · {schedule.frequency} · next{" "}
+                          {invoiceDueLabel(schedule.next_invoice_date)}
+                        </small>
+                      </div>
+                      <span
+                        className={`badge ${schedule.active ? "issued" : "draft"}`}
+                      >
+                        {schedule.active ? "Active" : "Paused"}
+                      </span>
+                      <button
+                        className="secondary-action"
+                        onClick={() =>
+                          void run(async () => {
+                            await api(
+                              `/finance/recurring/${schedule.id}/toggle`,
+                              "POST",
+                            );
+                            await refresh();
+                          })
+                        }
+                      >
+                        {schedule.active ? "Pause" : "Resume"}
+                      </button>
+                    </div>
+                  ))
+                ) : (
+                  <Empty
+                    label="No recurring schedules"
+                    description="Create a monthly or yearly billing schedule to start."
+                  />
+                )}
+              </div>
+            </>
+          )}
+          {tab === "credit-notes" && (
+            <>
+              <div className="section-heading">
+                <div>
+                  <h2>Credit note register</h2>
+                  <p className="muted">
+                    Credit notes reduce the remaining balance of an issued
+                    invoice and appear as negative GST report lines.
+                  </p>
+                </div>
+              </div>
+              <div className="panel list-panel">
+                {creditNotes.length ? (
+                  creditNotes.map((credit) => (
+                    <div className="list-row" key={credit.id}>
+                      <span className="account-code">CN</span>
+                      <div>
+                        <strong>{credit.number}</strong>
+                        <small>
+                          {credit.customer} · against invoice{" "}
+                          {credit.invoice_number} · {credit.reason}
+                        </small>
+                      </div>
+                      <span className="pill">
+                        {invoiceDueLabel(credit.issued_at)}
+                      </span>
+                      <strong>
+                        {money(credit.total_minor, credit.currency || "INR")}
+                      </strong>
+                    </div>
+                  ))
+                ) : (
+                  <Empty
+                    label="No credit notes yet"
+                    description="Open an issued invoice to create a credit note for an adjustment or return."
+                  />
+                )}
+              </div>
+            </>
+          )}
+          {tab === "reminders" && (
+            <>
+              <div className="section-heading">
+                <div>
+                  <h2>Open invoice follow-up</h2>
+                  <p className="muted">
+                    Only send WhatsApp reminders to customers with a recorded
+                    opt-in.
+                  </p>
+                </div>
+              </div>
+              <div className="panel list-panel">
+                {invoices.filter(
+                  (invoice) =>
+                    invoice.status === "issued" &&
+                    Number(invoice.total_minor) >
+                      Number(invoice.paid_minor) +
+                        Number(invoice.credited_minor || 0),
+                ).length ? (
+                  invoices
+                    .filter(
+                      (invoice) =>
+                        invoice.status === "issued" &&
+                        Number(invoice.total_minor) >
+                          Number(invoice.paid_minor) +
+                            Number(invoice.credited_minor || 0),
+                    )
+                    .map((invoice) => {
+                      const overdue =
+                        invoice.due_at.slice(0, 10) < localDateKey();
+                      const customer = parties.find(
+                        (p) => p.id === invoice.customer_id,
+                      );
+                      return (
+                        <div className="list-row" key={invoice.id}>
+                          <span className="account-code">
+                            {overdue ? "!" : "•"}
+                          </span>
+                          <div>
+                            <strong>
+                              {invoice.number} · {invoice.customer}
+                            </strong>
+                            <small>
+                              {overdue
+                                ? `Overdue since ${invoiceDueLabel(invoice.due_at)}`
+                                : `Due ${invoiceDueLabel(invoice.due_at)}`}{" "}
+                              · {customer?.phone_e164 || "No WhatsApp number"}
+                            </small>
+                          </div>
+                          <span
+                            className={`badge ${overdue ? "draft" : "issued"}`}
+                          >
+                            {overdue ? "Overdue" : "Open"}
+                          </span>
+                          <strong>
+                            {money(
+                              Number(invoice.total_minor) -
+                                Number(invoice.paid_minor) -
+                                Number(invoice.credited_minor || 0),
+                              invoice.currency,
+                            )}
+                          </strong>
+                          <button
+                            className="secondary-action"
+                            disabled={
+                              busy ||
+                              whatsAppMissing.length > 0 ||
+                              !customer?.phone_e164 ||
+                              !customer?.whatsapp_opt_in_at
+                            }
+                            onClick={() => sendWhatsApp(invoice.id, "reminder")}
+                          >
+                            Send reminder
+                          </button>
+                          <button
+                            className="secondary-action"
+                            onClick={() => void openInvoice(invoice.id)}
+                          >
+                            View invoice
+                          </button>
+                        </div>
+                      );
+                    })
+                ) : (
+                  <Empty
+                    label="No open invoices"
+                    description="Issued invoices with an unpaid balance will appear here."
+                  />
+                )}
+              </div>
+            </>
+          )}
+          {tab === "reports" && (
+            <>
+              <section className="panel report-controls">
+                <div>
+                  <h2>GST sales register</h2>
+                  <p className="muted">
+                    Issued invoices and credit notes by issue date, with GSTIN,
+                    taxable value, tax split and total.
+                  </p>
+                </div>
+                <div className="form-grid">
+                  <label>
+                    From
+                    <input
+                      type="date"
+                      value={reportFrom}
+                      onChange={(event) => setReportFrom(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    To
+                    <input
+                      type="date"
+                      value={reportTo}
+                      onChange={(event) => setReportTo(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    className="primary"
+                    disabled={busy}
+                    onClick={() => void run(loadGstReport)}
+                  >
+                    Generate report
+                  </button>
+                  <button
+                    className="secondary-action"
+                    disabled={!gstRows.length}
+                    onClick={downloadGstCsv}
+                  >
+                    Download CSV
+                  </button>
+                </div>
+              </section>
+              {gstRows.length > 0 && (
+                <div className="panel list-panel report-list">
+                  <div className="report-table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Type / number</th>
+                          <th>Customer</th>
+                          <th>GSTIN</th>
+                          <th>Date</th>
+                          <th>Taxable</th>
+                          <th>CGST</th>
+                          <th>SGST</th>
+                          <th>IGST</th>
+                          <th>Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {gstRows.map((row, index) => (
+                          <tr
+                            key={`${row.document_type}-${row.number}-${index}`}
+                          >
+                            <td>
+                              {row.document_type === "credit_note"
+                                ? "Credit note · "
+                                : "Invoice · "}
+                              {row.number}
+                            </td>
+                            <td>{row.customer}</td>
+                            <td>{row.customer_gstin || "—"}</td>
+                            <td>{invoiceDueLabel(row.invoice_date)}</td>
+                            <td>{money(row.taxable_minor, row.currency)}</td>
+                            <td>{money(row.cgst_minor, row.currency)}</td>
+                            <td>{money(row.sgst_minor, row.currency)}</td>
+                            <td>{money(row.igst_minor, row.currency)}</td>
+                            <td>{money(row.total_minor, row.currency)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+              {!gstRows.length && (
+                <div className="panel report-empty">
+                  <Empty
+                    label="Build a GST report"
+                    description="Choose a date range and generate the report to review the sales register or download CSV."
+                  />
+                </div>
+              )}
+            </>
+          )}
         </main>
       </div>
       {selected && (
@@ -1551,8 +2347,17 @@ export default function Home() {
               type="button"
               onClick={() => window.print()}
             >
-              Print invoice
+              Download / print invoice PDF
             </button>
+            {selected.status !== "draft" && (
+              <button
+                className="secondary-action"
+                type="button"
+                onClick={() => emailInvoice(selected)}
+              >
+                Email invoice
+              </button>
+            )}
             <article className="invoice-paper">
               <header className="invoice-paper-header">
                 <div className="invoice-supplier">
@@ -1637,8 +2442,32 @@ export default function Home() {
               <section className="invoice-bill-to">
                 <span className="invoice-document-kicker">BILL TO</span>
                 <strong>{selected.customer_name}</strong>
+                {selected.customer_gstin && (
+                  <span>GSTIN: {selected.customer_gstin}</span>
+                )}
                 {selected.customer_email && (
                   <span>{selected.customer_email}</span>
+                )}
+                {[
+                  selected.customer_address_line1,
+                  selected.customer_address_line2,
+                  selected.customer_city,
+                  selected.customer_state,
+                  selected.customer_postal_code,
+                  selected.customer_country_code,
+                ].filter(Boolean).length > 0 && (
+                  <span>
+                    {[
+                      selected.customer_address_line1,
+                      selected.customer_address_line2,
+                      selected.customer_city,
+                      selected.customer_state,
+                      selected.customer_postal_code,
+                      selected.customer_country_code,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </span>
                 )}
               </section>
               <div className="invoice-items-wrap">
@@ -1711,6 +2540,14 @@ export default function Home() {
                         {money(selected.sgst_minor || 0, selected.currency)}
                       </td>
                     </tr>
+                    <tr>
+                      <th colSpan={5}>
+                        IGST @ {percentFromBps(selected.igst_rate_bps || 0)}
+                      </th>
+                      <td>
+                        {money(selected.igst_minor || 0, selected.currency)}
+                      </td>
+                    </tr>
                     <tr className="invoice-grand-total">
                       <th colSpan={5}>TOTAL AMOUNT</th>
                       <td>{money(selected.total_minor, selected.currency)}</td>
@@ -1766,12 +2603,21 @@ export default function Home() {
                       {money(selected.sgst_minor || 0, selected.currency)}
                     </strong>
                   </div>
+                  <div className="invoice-summary-row">
+                    <span>
+                      Total IGST ({percentFromBps(selected.igst_rate_bps || 0)})
+                    </span>
+                    <strong>
+                      {money(selected.igst_minor || 0, selected.currency)}
+                    </strong>
+                  </div>
                   <div className="invoice-summary-row invoice-summary-total">
                     <span>Total GST</span>
                     <strong>
                       {money(
                         Number(selected.cgst_minor || 0) +
-                          Number(selected.sgst_minor || 0),
+                          Number(selected.sgst_minor || 0) +
+                          Number(selected.igst_minor || 0),
                         selected.currency,
                       )}
                     </strong>
@@ -1785,7 +2631,9 @@ export default function Home() {
                 <strong>
                   Balance due{" "}
                   {money(
-                    Number(selected.total_minor) - Number(selected.paid_minor),
+                    Number(selected.total_minor) -
+                      Number(selected.paid_minor) -
+                      Number(selected.credited_minor || 0),
                     selected.currency,
                   )}
                 </strong>
@@ -1803,6 +2651,74 @@ export default function Home() {
                 Issue invoice →
               </button>
             )}
+            {selected.status !== "draft" &&
+              Number(selected.total_minor) -
+                Number(selected.paid_minor) -
+                Number(selected.credited_minor || 0) >
+                0 && (
+                <form
+                  className="payment-form credit-note-form"
+                  onSubmit={(event) => createCreditNote(event, selected)}
+                >
+                  <h3>Issue a credit note</h3>
+                  <p className="muted">
+                    Reduce the unpaid amount for a return, billing correction,
+                    or agreed adjustment.
+                  </p>
+                  <div className="form-grid">
+                    <label>
+                      Credit note number
+                      <input
+                        name="creditNumber"
+                        placeholder="CN-2026-001"
+                        required
+                      />
+                    </label>
+                    <label>
+                      Credit amount
+                      <input
+                        name="creditAmount"
+                        type="number"
+                        min="0.01"
+                        max={(
+                          (Number(selected.total_minor) -
+                            Number(selected.paid_minor) -
+                            Number(selected.credited_minor || 0)) /
+                          100
+                        ).toFixed(2)}
+                        step="0.01"
+                        required
+                      />
+                    </label>
+                    <label className="full">
+                      Reason
+                      <input
+                        name="creditReason"
+                        placeholder="Returned goods or invoice correction"
+                        required
+                      />
+                    </label>
+                  </div>
+                  <button className="secondary-action" disabled={busy}>
+                    Issue credit note
+                  </button>
+                  {selected.credits.length > 0 && (
+                    <div className="whatsapp-history">
+                      <strong>Credit notes for this invoice</strong>
+                      {selected.credits.map((credit) => (
+                        <div className="whatsapp-history-row" key={credit.id}>
+                          <span>
+                            {credit.number} · {credit.reason}
+                          </span>
+                          <strong>
+                            {money(credit.total_minor, selected.currency)}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </form>
+              )}
             <section className="whatsapp-card">
               <div className="whatsapp-card-heading">
                 <div>
@@ -1856,7 +2772,8 @@ export default function Home() {
                       whatsAppMissing.length > 0 ||
                       !selected.customer_phone_e164 ||
                       !selected.customer_whatsapp_opt_in_at ||
-                      selected.status === "paid"
+                      selected.status === "paid" ||
+                      selected.status === "credited"
                     }
                     onClick={() => sendWhatsApp(selected.id, "reminder")}
                   >
@@ -1926,7 +2843,8 @@ export default function Home() {
                       step="0.01"
                       defaultValue={(
                         (Number(selected.total_minor) -
-                          Number(selected.paid_minor)) /
+                          Number(selected.paid_minor) -
+                          Number(selected.credited_minor || 0)) /
                         100
                       ).toFixed(2)}
                       required
@@ -2027,6 +2945,7 @@ function InvoiceTable({
               <option value="issued">Issued</option>
               <option value="overdue">Overdue</option>
               <option value="paid">Paid</option>
+              <option value="credited">Credited</option>
             </select>
           </label>
           <span className="invoice-result-count">
@@ -2126,6 +3045,30 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <rect x="3" y="5" width="18" height="15" rx="2" />
         <path d="M3 10h18M8 15h4" />
+      </>
+    ),
+    recurring: (
+      <>
+        <path d="M20 7v5h-5M4 17v-5h5" />
+        <path d="M5.6 9A7 7 0 0 1 18 6l2 6M4 12l2 6a7 7 0 0 0 12.4-3" />
+      </>
+    ),
+    "credit-notes": (
+      <>
+        <path d="M6 3h9l3 3v15H6z" />
+        <path d="M9 12h6M12 9v6M9 18h6" />
+      </>
+    ),
+    reminders: (
+      <>
+        <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+        <path d="M9 12h6" />
+      </>
+    ),
+    reports: (
+      <>
+        <path d="M4 20V5M4 20h17" />
+        <path d="m7 15 4-4 3 2 5-6" />
       </>
     ),
   };

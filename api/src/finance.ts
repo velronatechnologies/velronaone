@@ -7,6 +7,7 @@ import {
   NotFoundException,
   Param,
   Post,
+  Query as QueryParam,
   Req,
   UseGuards,
 } from "@nestjs/common";
@@ -27,6 +28,16 @@ const taxRate = (value: unknown): value is number =>
   value <= 10000;
 const taxAmount = (taxableMinor: number, rateBps: number) =>
   Number((BigInt(taxableMinor) * BigInt(rateBps) + 5000n) / 10000n);
+const dateKey = (date: Date) => date.toISOString().slice(0, 10);
+const addMonths = (isoDate: string, months: number) => {
+  const [year, month, day] = isoDate.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1 + months, 1));
+  const lastDay = new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0),
+  ).getUTCDate();
+  date.setUTCDate(Math.min(day, lastDay));
+  return dateKey(date);
+};
 const duplicate = (error: unknown, message: string): never => {
   if ((error as { code?: string }).code === "23505")
     throw new ConflictException(message);
@@ -46,10 +57,18 @@ export class FinanceController {
       email?: string;
       phoneE164?: string;
       whatsappOptIn?: boolean;
+      gstin?: string;
+      addressLine1?: string;
+      addressLine2?: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      countryCode?: string;
     },
   ) {
     const email = body.email?.trim() || null;
     const phone = body.phoneE164?.trim() || null;
+    const gstin = body.gstin?.trim().toUpperCase() || null;
     if (
       !["customer", "vendor"].includes(body.kind || "") ||
       !validText(body.name) ||
@@ -58,14 +77,16 @@ export class FinanceController {
       (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) ||
       (body.whatsappOptIn && !phone) ||
       (body.whatsappOptIn !== undefined &&
-        typeof body.whatsappOptIn !== "boolean")
+        typeof body.whatsappOptIn !== "boolean") ||
+      (gstin !== null && !/^[0-9A-Z]{15}$/.test(gstin)) ||
+      (body.countryCode !== undefined && !/^[A-Z]{2}$/.test(body.countryCode))
     ) {
       throw new BadRequestException(
         "Enter a valid kind, name, email, E.164 phone number, and WhatsApp consent",
       );
     }
     const result = await query(
-      "INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at",
+      "INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END,$7,$8,$9,$10,$11,$12,$13) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code",
       [
         req.principal.organizationId,
         body.kind,
@@ -73,6 +94,13 @@ export class FinanceController {
         email,
         phone,
         body.whatsappOptIn === true,
+        gstin,
+        body.addressLine1?.trim() || null,
+        body.addressLine2?.trim() || null,
+        body.city?.trim() || null,
+        body.state?.trim() || null,
+        body.postalCode?.trim() || null,
+        body.countryCode || "IN",
       ],
     );
     return result.rows[0];
@@ -82,7 +110,7 @@ export class FinanceController {
   async parties(@Req() req: AuthedRequest) {
     return (
       await query(
-        "SELECT id,kind,name,email,phone_e164,whatsapp_opt_in_at FROM core.parties WHERE organization_id=$1 ORDER BY name",
+        "SELECT id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code FROM core.parties WHERE organization_id=$1 ORDER BY name",
         [req.principal.organizationId],
       )
     ).rows;
@@ -145,6 +173,7 @@ export class FinanceController {
       discountMinor?: number;
       cgstRateBps?: number;
       sgstRateBps?: number;
+      igstRateBps?: number;
       lines?: {
         description?: string;
         quantity?: number;
@@ -166,6 +195,7 @@ export class FinanceController {
       (body.discountMinor !== undefined && !money(body.discountMinor)) ||
       (body.cgstRateBps !== undefined && !taxRate(body.cgstRateBps)) ||
       (body.sgstRateBps !== undefined && !taxRate(body.sgstRateBps)) ||
+      (body.igstRateBps !== undefined && !taxRate(body.igstRateBps)) ||
       !Array.isArray(body.lines) ||
       body.lines.length === 0 ||
       body.lines.length > 100 ||
@@ -198,9 +228,15 @@ export class FinanceController {
     const taxable = subtotal - discount;
     const cgstRateBps = body.cgstRateBps ?? 0;
     const sgstRateBps = body.sgstRateBps ?? 0;
+    const igstRateBps = body.igstRateBps ?? 0;
+    if (igstRateBps > 0 && (cgstRateBps > 0 || sgstRateBps > 0))
+      throw new BadRequestException(
+        "Use IGST or CGST and SGST, not both tax methods",
+      );
     const cgst = taxAmount(taxable, cgstRateBps);
     const sgst = taxAmount(taxable, sgstRateBps);
-    const total = taxable + cgst + sgst;
+    const igst = taxAmount(taxable, igstRateBps);
+    const total = taxable + cgst + sgst + igst;
     if (!Number.isSafeInteger(total) || total <= 0) {
       throw new BadRequestException(
         "Invoice total must be positive and within safe integer range",
@@ -218,8 +254,8 @@ export class FinanceController {
         const created = await client.query<{ id: string }>(
           `
           INSERT INTO finance.invoices(organization_id,customer_id,number,currency,due_at,billing_period,sac_code,reverse_charge,
-            discount_minor,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,total_minor)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
+            discount_minor,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,total_minor)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
           [
             org,
             body.customerId,
@@ -235,6 +271,8 @@ export class FinanceController {
             cgst,
             sgstRateBps,
             sgst,
+            igstRateBps,
+            igst,
             total,
           ],
         );
@@ -257,6 +295,7 @@ export class FinanceController {
           taxableMinor: taxable,
           cgstMinor: cgst,
           sgstMinor: sgst,
+          igstMinor: igst,
           totalMinor: total,
           status: "draft",
         };
@@ -270,8 +309,14 @@ export class FinanceController {
   async invoices(@Req() req: AuthedRequest) {
     return (
       await query(
-        `SELECT i.id,i.number,i.status,i.currency,i.due_at,i.total_minor,i.paid_minor,i.created_at,i.issued_at,p.name AS customer
+        `SELECT i.id,i.number,
+        CASE WHEN i.paid_minor+COALESCE(c.credited_minor,0)>=i.total_minor AND COALESCE(c.credited_minor,0)>0 THEN 'credited'
+             WHEN i.paid_minor>=i.total_minor THEN 'paid' ELSE i.status END AS status,
+        i.customer_id,i.currency,i.due_at,i.total_minor,i.paid_minor,COALESCE(c.credited_minor,0) AS credited_minor,
+        i.created_at,i.issued_at,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
+        i.discount_minor,i.billing_period,i.sac_code,i.reverse_charge,p.name AS customer
       FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
+      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id
       WHERE i.organization_id=$1 ORDER BY i.created_at DESC`,
         [req.principal.organizationId],
       )
@@ -284,9 +329,14 @@ export class FinanceController {
     const org = req.principal.organizationId;
     const invoice = (
       await query(
-        `SELECT i.*, p.name AS customer_name, p.email AS customer_email, p.phone_e164 AS customer_phone_e164,
+        `SELECT i.*, COALESCE(c.credited_minor,0) AS credited_minor,
+      CASE WHEN i.paid_minor+COALESCE(c.credited_minor,0)>=i.total_minor AND COALESCE(c.credited_minor,0)>0 THEN 'credited'
+           WHEN i.paid_minor>=i.total_minor THEN 'paid' ELSE i.status END AS status,
+      p.name AS customer_name, p.email AS customer_email, p.phone_e164 AS customer_phone_e164,p.gstin AS customer_gstin,
+      p.address_line1 AS customer_address_line1,p.address_line2 AS customer_address_line2,p.city AS customer_city,p.state AS customer_state,p.postal_code AS customer_postal_code,p.country_code AS customer_country_code,
       p.whatsapp_opt_in_at AS customer_whatsapp_opt_in_at
       FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id
       WHERE i.organization_id=$1 AND i.id=$2`,
         [org, id],
       )
@@ -304,7 +354,359 @@ export class FinanceController {
         [org, id],
       )
     ).rows;
-    return { ...invoice, lines, payments };
+    const credits = (
+      await query(
+        "SELECT id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,issued_at FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 ORDER BY issued_at DESC",
+        [org, id],
+      )
+    ).rows;
+    return { ...invoice, lines, payments, credits };
+  }
+
+  @Post("finance/invoices/:id/credit-notes")
+  async createCreditNote(
+    @Req() req: AuthedRequest,
+    @Param("id") id: string,
+    @Body() body: { number?: string; reason?: string; amountMinor?: number },
+  ) {
+    if (
+      !uuid(id) ||
+      !validText(body.number, 40) ||
+      !validText(body.reason, 500) ||
+      !money(body.amountMinor) ||
+      body.amountMinor === 0
+    )
+      throw new BadRequestException(
+        "Enter a credit note number, reason and positive amount",
+      );
+    const org = req.principal.organizationId;
+    try {
+      return await transaction(async (client) => {
+        const found = await client.query<{
+          status: string;
+          total_minor: string;
+          paid_minor: string;
+          taxable_minor: string;
+          cgst_rate_bps: number;
+          sgst_rate_bps: number;
+          igst_rate_bps: number;
+        }>(
+          "SELECT status,total_minor,paid_minor,taxable_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+          [org, id],
+        );
+        const invoice = found.rows[0];
+        if (!invoice) throw new NotFoundException("Invoice not found");
+        if (invoice.status === "draft")
+          throw new ConflictException(
+            "Issue the invoice before creating a credit note",
+          );
+        const credited = await client.query<{ amount: string }>(
+          "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2",
+          [org, id],
+        );
+        const available =
+          BigInt(invoice.total_minor) -
+          BigInt(invoice.paid_minor) -
+          BigInt(credited.rows[0].amount);
+        if (BigInt(body.amountMinor!) > available)
+          throw new ConflictException(
+            "Credit note cannot exceed the unpaid invoice balance",
+          );
+        const totalRate =
+          invoice.cgst_rate_bps + invoice.sgst_rate_bps + invoice.igst_rate_bps;
+        const taxable = Number(
+          (BigInt(body.amountMinor!) * 10000n +
+            BigInt(10000 + totalRate) / 2n) /
+            BigInt(10000 + totalRate),
+        );
+        let cgst = taxAmount(taxable, invoice.cgst_rate_bps);
+        let sgst = taxAmount(taxable, invoice.sgst_rate_bps);
+        let igst = taxAmount(taxable, invoice.igst_rate_bps);
+        const rounding = body.amountMinor! - taxable - cgst - sgst - igst;
+        if (invoice.igst_rate_bps) igst += rounding;
+        else if (invoice.cgst_rate_bps) cgst += rounding;
+        else sgst += rounding;
+        const created = await client.query(
+          "INSERT INTO finance.credit_notes(organization_id,invoice_id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,issued_at",
+          [
+            org,
+            id,
+            body.number!.trim(),
+            body.reason!.trim(),
+            taxable,
+            cgst,
+            sgst,
+            igst,
+            body.amountMinor,
+          ],
+        );
+        return created.rows[0];
+      });
+    } catch (error) {
+      duplicate(error, "Credit note number already exists");
+    }
+  }
+
+  @Get("finance/credit-notes")
+  async creditNotes(@Req() req: AuthedRequest) {
+    return (
+      await query(
+        `SELECT c.id,c.number,c.reason,c.total_minor,c.issued_at,i.number AS invoice_number,p.name AS customer,i.currency
+       FROM finance.credit_notes c JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
+       JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+       WHERE c.organization_id=$1 ORDER BY c.issued_at DESC`,
+        [req.principal.organizationId],
+      )
+    ).rows;
+  }
+
+  @Get("finance/reports/gst")
+  async gstReport(
+    @Req() req: AuthedRequest,
+    @QueryParam("from") from: string,
+    @QueryParam("to") to: string,
+  ) {
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(from || "") ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(to || "") ||
+      from > to
+    )
+      throw new BadRequestException("Enter a valid report date range");
+    return (
+      await query(
+        `SELECT 'invoice' AS document_type,i.number,p.name AS customer,p.gstin AS customer_gstin,i.issued_at::date AS invoice_date,i.due_at,
+        i.currency,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
+        i.total_minor,i.paid_minor,i.status,i.reverse_charge,i.sac_code
+       FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+       WHERE i.organization_id=$1 AND i.status<>'draft' AND i.issued_at >= $2::date AND i.issued_at < ($3::date + interval '1 day')
+       UNION ALL
+       SELECT 'credit_note',c.number,p.name,p.gstin,c.issued_at::date,i.due_at,i.currency,-c.taxable_minor,i.cgst_rate_bps,-c.cgst_minor,
+        i.sgst_rate_bps,-c.sgst_minor,i.igst_rate_bps,-c.igst_minor,-c.total_minor,0,'credited',i.reverse_charge,i.sac_code
+       FROM finance.credit_notes c JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
+       JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+       WHERE c.organization_id=$1 AND c.issued_at >= $2::date AND c.issued_at < ($3::date + interval '1 day')
+       ORDER BY invoice_date,number`,
+        [req.principal.organizationId, from, to],
+      )
+    ).rows;
+  }
+
+  @Get("finance/recurring")
+  async recurring(@Req() req: AuthedRequest) {
+    return (
+      await query(
+        `SELECT r.*,p.name AS customer FROM finance.recurring_invoices r
+       JOIN core.parties p ON p.organization_id=r.organization_id AND p.id=r.customer_id
+       WHERE r.organization_id=$1 ORDER BY r.active DESC,r.next_invoice_date`,
+        [req.principal.organizationId],
+      )
+    ).rows;
+  }
+
+  @Post("finance/recurring")
+  async createRecurring(
+    @Req() req: AuthedRequest,
+    @Body()
+    body: {
+      customerId?: string;
+      name?: string;
+      frequency?: string;
+      nextInvoiceDate?: string;
+      dueDays?: number;
+      invoiceNumberPrefix?: string;
+      currency?: string;
+      sacCode?: string;
+      reverseCharge?: boolean;
+      discountMinor?: number;
+      cgstRateBps?: number;
+      sgstRateBps?: number;
+      igstRateBps?: number;
+      lines?: {
+        description?: string;
+        quantity?: number;
+        unitPriceMinor?: number;
+      }[];
+    },
+  ) {
+    if (
+      !uuid(body.customerId) ||
+      !validText(body.name, 100) ||
+      !["monthly", "yearly"].includes(body.frequency || "") ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(body.nextInvoiceDate || "") ||
+      !Number.isInteger(body.dueDays) ||
+      (body.dueDays ?? -1) < 0 ||
+      (body.dueDays ?? 400) > 365 ||
+      !validText(body.invoiceNumberPrefix, 30) ||
+      !/^[A-Z]{3}$/.test(body.currency || "") ||
+      (body.discountMinor !== undefined && !money(body.discountMinor)) ||
+      (body.cgstRateBps !== undefined && !taxRate(body.cgstRateBps)) ||
+      (body.sgstRateBps !== undefined && !taxRate(body.sgstRateBps)) ||
+      (body.igstRateBps !== undefined && !taxRate(body.igstRateBps)) ||
+      !Array.isArray(body.lines) ||
+      body.lines.length === 0 ||
+      body.lines.length > 100 ||
+      body.lines.some(
+        (line) =>
+          !validText(line.description, 500) ||
+          !Number.isSafeInteger(line.quantity) ||
+          (line.quantity ?? 0) < 1 ||
+          !money(line.unitPriceMinor),
+      )
+    )
+      throw new BadRequestException(
+        "Complete the recurring invoice details with a valid customer, cadence and line items",
+      );
+    if (
+      body.reverseCharge !== undefined &&
+      typeof body.reverseCharge !== "boolean"
+    )
+      throw new BadRequestException("Invalid reverse charge selection");
+    if ((body.cgstRateBps || 0) > 0 && (body.sgstRateBps || 0) === 0)
+      throw new BadRequestException("Enter both CGST and SGST rates");
+    if (
+      (body.igstRateBps || 0) > 0 &&
+      ((body.cgstRateBps || 0) > 0 || (body.sgstRateBps || 0) > 0)
+    )
+      throw new BadRequestException(
+        "Use IGST or CGST and SGST, not both tax methods",
+      );
+    const subtotal = body.lines!.reduce(
+      (sum, line) => sum + line.quantity! * line.unitPriceMinor!,
+      0,
+    );
+    if (
+      !Number.isSafeInteger(subtotal) ||
+      subtotal <= (body.discountMinor ?? 0)
+    )
+      throw new BadRequestException(
+        "Discount must be less than the line item subtotal",
+      );
+    const party = await query(
+      "SELECT 1 FROM core.parties WHERE organization_id=$1 AND id=$2 AND kind='customer'",
+      [req.principal.organizationId, body.customerId],
+    );
+    if (!party.rowCount) throw new BadRequestException("Customer not found");
+    const result = await query(
+      `INSERT INTO finance.recurring_invoices(organization_id,customer_id,name,frequency,next_invoice_date,due_days,invoice_number_prefix,currency,sac_code,reverse_charge,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,lines)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb) RETURNING *`,
+      [
+        req.principal.organizationId,
+        body.customerId,
+        body.name!.trim(),
+        body.frequency,
+        body.nextInvoiceDate,
+        body.dueDays,
+        body.invoiceNumberPrefix!.trim(),
+        body.currency,
+        body.sacCode?.trim() || null,
+        body.reverseCharge ?? false,
+        body.discountMinor ?? 0,
+        body.cgstRateBps ?? 0,
+        body.sgstRateBps ?? 0,
+        body.igstRateBps ?? 0,
+        JSON.stringify(body.lines),
+      ],
+    );
+    return result.rows[0];
+  }
+
+  @Post("finance/recurring/run-due")
+  async runDueRecurring(@Req() req: AuthedRequest) {
+    const due = await query<{ id: string }>(
+      "SELECT id FROM finance.recurring_invoices WHERE organization_id=$1 AND active=true AND next_invoice_date<=CURRENT_DATE ORDER BY next_invoice_date",
+      [req.principal.organizationId],
+    );
+    const created: { id: string; number: string }[] = [];
+    for (const schedule of due.rows) {
+      for (let cycle = 0; cycle < 24; cycle += 1) {
+        const result = await transaction(async (client) => {
+          const found = await client.query<any>(
+            "SELECT * FROM finance.recurring_invoices WHERE organization_id=$1 AND id=$2 AND active=true AND next_invoice_date<=CURRENT_DATE FOR UPDATE SKIP LOCKED",
+            [req.principal.organizationId, schedule.id],
+          );
+          const item = found.rows[0];
+          if (!item) return null;
+          const nextNumber = Number(item.next_number);
+          const number = `${item.invoice_number_prefix}${String(nextNumber).padStart(4, "0")}`;
+          const lines = Array.isArray(item.lines)
+            ? item.lines
+            : JSON.parse(item.lines);
+          const subtotal = lines.reduce(
+            (sum: number, line: any) =>
+              sum + Number(line.quantity) * Number(line.unitPriceMinor),
+            0,
+          );
+          const discount = Number(item.discount_minor);
+          if (!Number.isSafeInteger(subtotal) || subtotal <= discount)
+            throw new BadRequestException(
+              `Recurring template ${item.name} has an invalid total`,
+            );
+          const taxable = subtotal - discount;
+          const cgst = taxAmount(taxable, Number(item.cgst_rate_bps));
+          const sgst = taxAmount(taxable, Number(item.sgst_rate_bps));
+          const igst = taxAmount(taxable, Number(item.igst_rate_bps || 0));
+          const total = taxable + cgst + sgst + igst;
+          const invoice = await client.query<{ id: string }>(
+            `INSERT INTO finance.invoices(organization_id,customer_id,number,currency,due_at,billing_period,sac_code,reverse_charge,discount_minor,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,total_minor)
+           VALUES($1,$2,$3,$4,($5::date + $6::int),substring($5,1,7),$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+            [
+              item.organization_id,
+              item.customer_id,
+              number,
+              item.currency,
+              item.next_invoice_date,
+              item.due_days,
+              item.sac_code,
+              item.reverse_charge,
+              discount,
+              taxable,
+              item.cgst_rate_bps,
+              cgst,
+              item.sgst_rate_bps,
+              sgst,
+              item.igst_rate_bps || 0,
+              igst,
+              total,
+            ],
+          );
+          for (const line of lines)
+            await client.query(
+              "INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor) VALUES($1,$2,$3,$4,$5)",
+              [
+                item.organization_id,
+                invoice.rows[0].id,
+                line.description,
+                line.quantity,
+                line.unitPriceMinor,
+              ],
+            );
+          const nextDate = addMonths(
+            String(item.next_invoice_date).slice(0, 10),
+            item.frequency === "yearly" ? 12 : 1,
+          );
+          await client.query(
+            "UPDATE finance.recurring_invoices SET next_invoice_date=$3,next_number=next_number+1 WHERE organization_id=$1 AND id=$2",
+            [item.organization_id, item.id, nextDate],
+          );
+          return { id: invoice.rows[0].id, number };
+        });
+        if (!result) break;
+        created.push(result);
+      }
+    }
+    return { created };
+  }
+
+  @Post("finance/recurring/:id/toggle")
+  async toggleRecurring(@Req() req: AuthedRequest, @Param("id") id: string) {
+    if (!uuid(id)) throw new BadRequestException("Invalid schedule ID");
+    const result = await query(
+      "UPDATE finance.recurring_invoices SET active=NOT active WHERE organization_id=$1 AND id=$2 RETURNING id,active",
+      [req.principal.organizationId, id],
+    );
+    if (!result.rowCount)
+      throw new NotFoundException("Recurring schedule not found");
+    return result.rows[0];
   }
 
   @Post("finance/invoices/:id/issue")
@@ -344,8 +746,9 @@ export class FinanceController {
           status: string;
           total_minor: string;
           paid_minor: string;
+          credited_minor: string;
         }>(
-          "SELECT status,total_minor,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+          "SELECT i.status,i.total_minor,i.paid_minor,COALESCE(c.credited_minor,0)::text AS credited_minor FROM finance.invoices i LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id WHERE i.organization_id=$1 AND i.id=$2 FOR UPDATE OF i",
           [org, id],
         );
         const invoice = found.rows[0];
@@ -353,7 +756,7 @@ export class FinanceController {
         if (
           invoice.status !== "issued" ||
           BigInt(invoice.paid_minor) + BigInt(body.amountMinor!) >
-            BigInt(invoice.total_minor)
+            BigInt(invoice.total_minor) - BigInt(invoice.credited_minor)
         ) {
           throw new ConflictException("Invoice is not payable for that amount");
         }

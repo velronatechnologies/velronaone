@@ -2917,3 +2917,39 @@ tbody tr:hover {
   letter-spacing: normal !important;
   font-weight: 400 !important;
 }
+
+.badge.credited {
+  background: #f1edff;
+  color: #6553a6;
+}
+
+.report-controls > div:last-child {
+  align-items: end;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(140px, 1fr)) auto auto;
+  margin-top: 20px;
+}
+
+.report-table-wrap {
+  overflow-x: auto;
+}
+
+.report-list .data-table {
+  min-width: 980px;
+}
+
+.report-empty {
+  margin-top: 18px;
+  min-height: 240px;
+}
+
+.credit-note-form {
+  margin-top: 16px;
+}
+
+@media (max-width: 700px) {
+  .report-controls > div:last-child {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
