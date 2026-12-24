@@ -2948,6 +2948,17 @@ tbody tr:hover {
   margin-top: 16px;
 }
 
+.inline-customer-fields {
+  background: #f8fafc;
+  border: 1px solid #e4e7ec;
+  border-radius: 12px;
+  padding: 16px;
+}
+
+.inline-customer-fields .invoice-line-head {
+  margin-bottom: 14px;
+}
+
 @media (max-width: 700px) {
   .report-controls > div:last-child {
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -244,6 +244,7 @@ export default function Home() {
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
   const [invoiceLineCount, setInvoiceLineCount] = useState(1);
+  const [showInlineCustomer, setShowInlineCustomer] = useState(false);
   const [globalQuery, setGlobalQuery] = useState("");
   const [registrationCountry, setRegistrationCountry] = useState("IN");
   const [gstNotRegistered, setGstNotRegistered] = useState(false);
@@ -461,8 +462,27 @@ export default function Home() {
           unitPriceMinor: Math.round(price * 100),
         };
       });
+      let customerId = field(data, "customerId");
+      if (customerId === "new") {
+        const customerName = field(data, "newCustomerName");
+        if (!customerName) throw new Error("Enter the new customer's name.");
+        const customer = await api<Party>("/parties", "POST", {
+          kind: "customer",
+          name: customerName,
+          email: field(data, "newCustomerEmail") || undefined,
+          phoneE164: field(data, "newCustomerPhone") || undefined,
+          gstin: field(data, "newCustomerGstin").toUpperCase() || undefined,
+          addressLine1: field(data, "newCustomerAddress") || undefined,
+          city: field(data, "newCustomerCity") || undefined,
+          state: field(data, "newCustomerState") || undefined,
+          postalCode: field(data, "newCustomerPostalCode") || undefined,
+          countryCode: field(data, "newCustomerCountry").toUpperCase() || "IN",
+          whatsappOptIn: data.get("newCustomerWhatsappOptIn") === "on",
+        });
+        customerId = customer.id;
+      }
       const created = await api<{ id: string }>("/finance/invoices", "POST", {
-        customerId: field(data, "customerId"),
+        customerId,
         number: field(data, "number"),
         currency: field(data, "currency"),
         dueAt: field(data, "dueAt"),
@@ -478,6 +498,7 @@ export default function Home() {
       await refresh();
       await openInvoice(created.id);
       form.reset();
+      setShowInlineCustomer(false);
       setInvoiceLineCount(1);
       setMessage("Draft invoice created.");
     });
@@ -1031,6 +1052,7 @@ export default function Home() {
                     onClick={() => {
                       setTab(item.key);
                       setSelected(null);
+                      setShowInlineCustomer(false);
                       setMessage("");
                     }}
                   >
@@ -1378,7 +1400,14 @@ export default function Home() {
                   <form onSubmit={createInvoice} className="form-grid">
                     <label>
                       Customer
-                      <select name="customerId" required defaultValue="">
+                      <select
+                        name="customerId"
+                        required
+                        defaultValue=""
+                        onChange={(event) =>
+                          setShowInlineCustomer(event.target.value === "new")
+                        }
+                      >
                         <option value="" disabled>
                           Select a customer
                         </option>
@@ -1389,8 +1418,89 @@ export default function Home() {
                               {p.name}
                             </option>
                           ))}
+                        <option value="new">＋ Create a new customer…</option>
                       </select>
                     </label>
+                    {showInlineCustomer && (
+                      <div className="inline-customer-fields full">
+                        <div className="invoice-line-head">
+                          <strong>New customer</strong>
+                          <span>
+                            This customer will be saved with the invoice.
+                          </span>
+                        </div>
+                        <div className="form-grid">
+                          <label>
+                            Customer / shop name
+                            <input
+                              name="newCustomerName"
+                              placeholder="Business or person"
+                              required
+                            />
+                          </label>
+                          <label>
+                            Email
+                            <input
+                              name="newCustomerEmail"
+                              type="email"
+                              placeholder="billing@company.com"
+                            />
+                          </label>
+                          <label>
+                            WhatsApp number
+                            <input
+                              name="newCustomerPhone"
+                              type="tel"
+                              placeholder="+919876543210"
+                              pattern="\+[1-9][0-9]{7,14}"
+                            />
+                          </label>
+                          <label>
+                            Customer GSTIN
+                            <input
+                              name="newCustomerGstin"
+                              maxLength={15}
+                              placeholder="15 character GSTIN"
+                            />
+                          </label>
+                          <label>
+                            Billing address
+                            <input
+                              name="newCustomerAddress"
+                              placeholder="Street address"
+                            />
+                          </label>
+                          <label>
+                            City
+                            <input name="newCustomerCity" />
+                          </label>
+                          <label>
+                            State / region
+                            <input name="newCustomerState" />
+                          </label>
+                          <label>
+                            Postal code
+                            <input name="newCustomerPostalCode" />
+                          </label>
+                          <label>
+                            Country code
+                            <input
+                              name="newCustomerCountry"
+                              maxLength={2}
+                              defaultValue="IN"
+                            />
+                          </label>
+                          <label className="consent-check full">
+                            <input
+                              name="newCustomerWhatsappOptIn"
+                              type="checkbox"
+                            />
+                            Customer has agreed to receive WhatsApp invoices and
+                            billing messages
+                          </label>
+                        </div>
+                      </div>
+                    )}
                     <label>
                       Invoice number
                       <input
@@ -2742,6 +2852,12 @@ export default function Home() {
                   {whatsAppMissing.join(", ")}.
                 </p>
               )}
+              <p className="whatsapp-note">
+                This setup currently sends from Velrona’s connected WhatsApp
+                Business number. To show each shop’s name, Velrona must onboard
+                that shop’s own WhatsApp Business number through Meta; Meta must
+                approve the number’s display name.
+              </p>
               {(!selected.customer_phone_e164 ||
                 !selected.customer_whatsapp_opt_in_at) && (
                 <p className="whatsapp-note">
@@ -2761,7 +2877,7 @@ export default function Home() {
                     }
                     onClick={() => sendWhatsApp(selected.id, "invoice")}
                   >
-                    Send invoice
+                    Send invoice to customer on WhatsApp
                   </button>
                 )}
                 {selected.status !== "draft" && (
