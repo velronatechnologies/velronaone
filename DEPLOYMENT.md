@@ -14,6 +14,8 @@ Supabase for PostgreSQL.
    Render's environment settings.
 4. Deploy the API and note its HTTPS service URL. Check that `/health` responds
    with status `ok` before configuring the web app.
+   The Blueprint uses Render's free service plan for preview; it can sleep when
+   idle and should not be treated as production availability.
 
 ## Vercel web app
 
