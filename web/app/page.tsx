@@ -36,6 +36,15 @@ type Invoice = {
   due_at: string;
   created_at: string;
   issued_at: string | null;
+  billing_period?: string | null;
+  sac_code?: string | null;
+  reverse_charge?: boolean;
+  discount_minor?: string;
+  taxable_minor?: string;
+  cgst_rate_bps?: number;
+  cgst_minor?: string;
+  sgst_rate_bps?: number;
+  sgst_minor?: string;
 };
 type Detail = Invoice & {
   customer_name: string;
@@ -43,7 +52,12 @@ type Detail = Invoice & {
   customer_phone_e164: string | null;
   customer_whatsapp_opt_in_at: string | null;
   lines: { description: string; quantity: number; unit_price_minor: string }[];
-  payments: { id: string; amount_minor: string; reference: string }[];
+  payments: {
+    id: string;
+    amount_minor: string;
+    reference: string;
+    payment_mode: string;
+  }[];
   whatsappMessages: WhatsAppHistory[];
 };
 type WhatsAppHistory = {
@@ -67,9 +81,36 @@ const navGroups: { label: string; items: Tab[] }[] = [
 ];
 
 function money(minor: string | number, currency = "USD") {
-  return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(
-    Number(minor) / 100,
-  );
+  return new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
+    style: "currency",
+    currency,
+  }).format(Number(minor) / 100);
+}
+function percentFromBps(bps: string | number) {
+  return `${(Number(bps) / 100)
+    .toFixed(2)
+    .replace(/\.00$/, "")
+    .replace(/(\.\d)0$/, "$1")}%`;
+}
+function billingPeriodLabel(value?: string | null) {
+  if (!value) return "—";
+  const [year, month] = value.split("-").map(Number);
+  if (!year || !month) return value;
+  return new Intl.DateTimeFormat("en-IN", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(year, month - 1, 1)));
+}
+function paymentModeLabel(value: string) {
+  const labels: Record<string, string> = {
+    cash: "Cash",
+    upi: "UPI",
+    bank_transfer: "Bank transfer",
+    card: "Card",
+    other: "Other",
+  };
+  return labels[value] || value;
 }
 function totalsByCurrency(
   invoices: Invoice[],
@@ -278,6 +319,24 @@ export default function Home() {
     const form = event.currentTarget;
     const data = new FormData(form);
     void run(async () => {
+      const discountValue = field(data, "discount");
+      const discount = discountValue ? Number(discountValue) : 0;
+      const cgstPercent = Number(field(data, "cgstPercent"));
+      const sgstPercent = Number(field(data, "sgstPercent"));
+      if (
+        !Number.isFinite(discount) ||
+        discount < 0 ||
+        Math.abs(Math.round(discount * 100) - discount * 100) > 1e-7
+      ) {
+        throw new Error("Enter a discount with up to two decimal places.");
+      }
+      if (
+        ![cgstPercent, sgstPercent].every(
+          (rate) => Number.isFinite(rate) && rate >= 0 && rate <= 100,
+        )
+      ) {
+        throw new Error("Enter GST rates from 0 to 100 percent.");
+      }
       const lines = data.getAll("description").map((description, index) => {
         const quantity = Number(data.getAll("quantity")[index]);
         const price = Number(data.getAll("price")[index]);
@@ -287,7 +346,7 @@ export default function Home() {
           quantity < 1 ||
           !Number.isFinite(price) ||
           price <= 0 ||
-          Math.round(price * 100) !== price * 100
+          Math.abs(Math.round(price * 100) - price * 100) > 1e-7
         ) {
           throw new Error(
             `Check line item ${index + 1}: enter a description, a positive whole quantity, and a price with up to two decimals.`,
@@ -304,6 +363,12 @@ export default function Home() {
         number: field(data, "number"),
         currency: field(data, "currency"),
         dueAt: field(data, "dueAt"),
+        billingPeriod: field(data, "billingPeriod") || undefined,
+        sacCode: field(data, "sacCode").toUpperCase() || undefined,
+        reverseCharge: data.get("reverseCharge") === "on",
+        discountMinor: Math.round(discount * 100),
+        cgstRateBps: Math.round(cgstPercent * 100),
+        sgstRateBps: Math.round(sgstPercent * 100),
         lines,
       });
       await refresh();
@@ -363,6 +428,7 @@ export default function Home() {
       await api(`/finance/invoices/${id}/payments`, "POST", {
         amountMinor: Math.round(amount * 100),
         reference: field(data, "reference"),
+        paymentMode: field(data, "paymentMode"),
       });
       await refresh();
       await openInvoice(id);
@@ -674,6 +740,17 @@ export default function Home() {
     1,
     ...invoiceActivity.map((day) => day.count),
   );
+  const collectedByMode =
+    selected?.payments.reduce<Record<string, number>>((totals, payment) => {
+      totals[payment.payment_mode] =
+        (totals[payment.payment_mode] || 0) + Number(payment.amount_minor);
+      return totals;
+    }, {}) || {};
+  const totalCollected =
+    selected?.payments.reduce(
+      (sum, payment) => sum + Number(payment.amount_minor),
+      0,
+    ) || 0;
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1083,12 +1160,26 @@ export default function Home() {
                     </label>
                     <label>
                       Currency
-                      <select name="currency" defaultValue="USD">
+                      <select name="currency" defaultValue="INR">
                         <option>USD</option>
                         <option>INR</option>
                         <option>EUR</option>
                         <option>GBP</option>
                       </select>
+                    </label>
+                    <label>
+                      Billing period{" "}
+                      <span className="field-optional">Optional</span>
+                      <input name="billingPeriod" type="month" />
+                    </label>
+                    <label>
+                      SAC / HSN code{" "}
+                      <span className="field-optional">Optional</span>
+                      <input
+                        name="sacCode"
+                        placeholder="e.g. 996331"
+                        maxLength={20}
+                      />
                     </label>
                     <label>
                       Due date
@@ -1127,7 +1218,7 @@ export default function Home() {
                             />
                           </label>
                           <label>
-                            Unit price
+                            Taxable unit price
                             <input
                               name="price"
                               type="number"
@@ -1166,6 +1257,53 @@ export default function Home() {
                       >
                         ＋ Add line item
                       </button>
+                    </div>
+                    <div className="invoice-tax-editor full">
+                      <div>
+                        <strong>Tax and adjustments</strong>
+                        <span>
+                          Review the applicable rates for each supply before
+                          issuing.
+                        </span>
+                      </div>
+                      <label>
+                        Discount
+                        <input
+                          name="discount"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          defaultValue="0.00"
+                        />
+                      </label>
+                      <label>
+                        CGST rate (%)
+                        <input
+                          name="cgstPercent"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          defaultValue={organization?.gstin ? "2.5" : "0"}
+                          required
+                        />
+                      </label>
+                      <label>
+                        SGST rate (%)
+                        <input
+                          name="sgstPercent"
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="0.01"
+                          defaultValue={organization?.gstin ? "2.5" : "0"}
+                          required
+                        />
+                      </label>
+                      <label className="reverse-charge-field">
+                        <input name="reverseCharge" type="checkbox" />
+                        <span>Reverse charge applies</span>
+                      </label>
                     </div>
                     <button
                       className="primary full"
@@ -1408,53 +1546,6 @@ export default function Home() {
                 ×
               </button>
             </div>
-            <div className="modal-meta">
-              <span className={`badge ${selected.status}`}>
-                {selected.status}
-              </span>
-              <span>
-                Issued{" "}
-                {invoiceDueLabel(selected.issued_at || selected.created_at)}
-              </span>
-              <span>Due {invoiceDueLabel(selected.due_at)}</span>
-              <span>{selected.currency}</span>
-            </div>
-            <div className="invoice-issuer-block">
-              <span className="invoice-customer-label">FROM</span>
-              <strong>
-                {organization?.trade_name ||
-                  organization?.name ||
-                  "Your company"}
-              </strong>
-              {organization?.trade_name && <span>{organization.name}</span>}
-              {organization?.gstin && <span>GSTIN: {organization.gstin}</span>}
-              {organization?.pan && <span>PAN: {organization.pan}</span>}
-              <span>
-                {[
-                  organization?.address_line1,
-                  organization?.address_line2,
-                  organization?.city,
-                  organization?.state,
-                  organization?.postal_code,
-                  organization?.country_code,
-                ]
-                  .filter(Boolean)
-                  .join(", ")}
-              </span>
-              {organization?.billing_email && (
-                <span>{organization.billing_email}</span>
-              )}
-              {organization?.phone_e164 && (
-                <span>{organization.phone_e164}</span>
-              )}
-            </div>
-            <div className="invoice-customer-block">
-              <span className="invoice-customer-label">BILL TO</span>
-              <strong>{selected.customer_name}</strong>
-              {selected.customer_email && (
-                <span>{selected.customer_email}</span>
-              )}
-            </div>
             <button
               className="print-invoice"
               type="button"
@@ -1462,50 +1553,247 @@ export default function Home() {
             >
               Print invoice
             </button>
-            <div className="total-line">
-              <span>Invoice total</span>
-              <strong>{money(selected.total_minor, selected.currency)}</strong>
-            </div>
-            <div className="total-line">
-              <span>Paid</span>
-              <strong>{money(selected.paid_minor, selected.currency)}</strong>
-            </div>
-            <div className="total-line balance">
-              <span>Balance due</span>
-              <strong>
-                {money(
-                  Number(selected.total_minor) - Number(selected.paid_minor),
-                  selected.currency,
+            <article className="invoice-paper">
+              <header className="invoice-paper-header">
+                <div className="invoice-supplier">
+                  <span className="invoice-document-kicker">SUPPLIER</span>
+                  <h2>
+                    {organization?.trade_name ||
+                      organization?.name ||
+                      "Your company"}
+                  </h2>
+                  {organization?.trade_name && (
+                    <p>(A unit of {organization.name})</p>
+                  )}
+                  <p>
+                    {[
+                      organization?.address_line1,
+                      organization?.address_line2,
+                      organization?.city,
+                      organization?.state,
+                      organization?.postal_code,
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </p>
+                  {organization?.pan && <p>PAN: {organization.pan}</p>}
+                  {organization?.gstin && <p>GSTIN: {organization.gstin}</p>}
+                  {organization?.billing_email && (
+                    <p>{organization.billing_email}</p>
+                  )}
+                  {organization?.phone_e164 && <p>{organization.phone_e164}</p>}
+                </div>
+                <div className="invoice-paper-title">
+                  <span>
+                    {organization?.gstin ? "TAX INVOICE" : "INVOICE"}
+                    {Object.keys(collectedByMode).length > 1
+                      ? " · CONSOLIDATED"
+                      : ""}
+                  </span>
+                  <h2>{selected.number}</h2>
+                  <span className={`badge ${selected.status}`}>
+                    {selected.status}
+                  </span>
+                </div>
+              </header>
+              <div className="invoice-meta-grid">
+                <div>
+                  <span>Invoice date</span>
+                  <strong>
+                    {invoiceDueLabel(selected.issued_at || selected.created_at)}
+                  </strong>
+                </div>
+                <div>
+                  <span>Due date</span>
+                  <strong>{invoiceDueLabel(selected.due_at)}</strong>
+                </div>
+                <div>
+                  <span>Billing period</span>
+                  <strong>{billingPeriodLabel(selected.billing_period)}</strong>
+                </div>
+                <div>
+                  <span>Reverse charge</span>
+                  <strong>{selected.reverse_charge ? "Yes" : "No"}</strong>
+                </div>
+                <div>
+                  <span>Payment mode</span>
+                  <strong>
+                    {Object.keys(collectedByMode).length > 1
+                      ? "Consolidated"
+                      : Object.keys(collectedByMode).length === 1
+                        ? paymentModeLabel(Object.keys(collectedByMode)[0])
+                        : "—"}
+                  </strong>
+                </div>
+                <div>
+                  <span>Transaction ref.</span>
+                  <strong>
+                    {selected.payments
+                      .map((payment) => payment.reference)
+                      .join(", ") || "—"}
+                  </strong>
+                </div>
+              </div>
+              <section className="invoice-bill-to">
+                <span className="invoice-document-kicker">BILL TO</span>
+                <strong>{selected.customer_name}</strong>
+                {selected.customer_email && (
+                  <span>{selected.customer_email}</span>
                 )}
-              </strong>
-            </div>
-            <h3>Line items</h3>
-            {selected.lines.map((line, index) => (
-              <div className="detail-row" key={index}>
+              </section>
+              <div className="invoice-items-wrap">
+                <table className="invoice-items-table">
+                  <thead>
+                    <tr>
+                      <th>S No.</th>
+                      <th>Description of goods / services</th>
+                      <th>SAC / HSN</th>
+                      <th>Qty</th>
+                      <th>Rate</th>
+                      <th>Amount</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selected.lines.map((line, index) => (
+                      <tr key={index}>
+                        <td>{index + 1}</td>
+                        <td>{line.description}</td>
+                        <td>{selected.sac_code || "—"}</td>
+                        <td>{line.quantity}</td>
+                        <td>
+                          {money(line.unit_price_minor, selected.currency)}
+                        </td>
+                        <td>
+                          <strong>
+                            {money(
+                              Number(line.unit_price_minor) * line.quantity,
+                              selected.currency,
+                            )}
+                          </strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <th colSpan={5}>Subtotal</th>
+                      <td>
+                        {money(
+                          selected.lines.reduce(
+                            (sum, line) =>
+                              sum +
+                              Number(line.unit_price_minor) * line.quantity,
+                            0,
+                          ),
+                          selected.currency,
+                        )}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th colSpan={5}>Less: discount</th>
+                      <td>
+                        {money(selected.discount_minor || 0, selected.currency)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th colSpan={5}>
+                        CGST @ {percentFromBps(selected.cgst_rate_bps || 0)}
+                      </th>
+                      <td>
+                        {money(selected.cgst_minor || 0, selected.currency)}
+                      </td>
+                    </tr>
+                    <tr>
+                      <th colSpan={5}>
+                        SGST @ {percentFromBps(selected.sgst_rate_bps || 0)}
+                      </th>
+                      <td>
+                        {money(selected.sgst_minor || 0, selected.currency)}
+                      </td>
+                    </tr>
+                    <tr className="invoice-grand-total">
+                      <th colSpan={5}>TOTAL AMOUNT</th>
+                      <td>{money(selected.total_minor, selected.currency)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+              <div className="invoice-summary-grid">
+                <section>
+                  <h3>Collection summary</h3>
+                  {Object.keys(collectedByMode).length ? (
+                    Object.entries(collectedByMode).map(([mode, amount]) => (
+                      <div className="invoice-summary-row" key={mode}>
+                        <span>{paymentModeLabel(mode)} collected</span>
+                        <strong>{money(amount, selected.currency)}</strong>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="invoice-summary-row">
+                      <span>No payments recorded</span>
+                      <strong>{money(0, selected.currency)}</strong>
+                    </div>
+                  )}
+                  <div className="invoice-summary-row invoice-summary-total">
+                    <span>Total collection</span>
+                    <strong>{money(totalCollected, selected.currency)}</strong>
+                  </div>
+                </section>
+                <section>
+                  <h3>Tax summary</h3>
+                  <div className="invoice-summary-row">
+                    <span>Total taxable value</span>
+                    <strong>
+                      {money(
+                        selected.taxable_minor || selected.total_minor,
+                        selected.currency,
+                      )}
+                    </strong>
+                  </div>
+                  <div className="invoice-summary-row">
+                    <span>
+                      Total CGST ({percentFromBps(selected.cgst_rate_bps || 0)})
+                    </span>
+                    <strong>
+                      {money(selected.cgst_minor || 0, selected.currency)}
+                    </strong>
+                  </div>
+                  <div className="invoice-summary-row">
+                    <span>
+                      Total SGST ({percentFromBps(selected.sgst_rate_bps || 0)})
+                    </span>
+                    <strong>
+                      {money(selected.sgst_minor || 0, selected.currency)}
+                    </strong>
+                  </div>
+                  <div className="invoice-summary-row invoice-summary-total">
+                    <span>Total GST</span>
+                    <strong>
+                      {money(
+                        Number(selected.cgst_minor || 0) +
+                          Number(selected.sgst_minor || 0),
+                        selected.currency,
+                      )}
+                    </strong>
+                  </div>
+                </section>
+              </div>
+              <div className="invoice-balance-row">
                 <span>
-                  {line.description} × {line.quantity}
+                  Paid {money(selected.paid_minor, selected.currency)}
                 </span>
                 <strong>
+                  Balance due{" "}
                   {money(
-                    Number(line.unit_price_minor) * line.quantity,
+                    Number(selected.total_minor) - Number(selected.paid_minor),
                     selected.currency,
                   )}
                 </strong>
               </div>
-            ))}
-            {selected.payments.length > 0 && (
-              <>
-                <h3>Payments</h3>
-                {selected.payments.map((payment) => (
-                  <div className="detail-row" key={payment.id}>
-                    <span>{payment.reference}</span>
-                    <strong>
-                      {money(payment.amount_minor, selected.currency)}
-                    </strong>
-                  </div>
-                ))}
-              </>
-            )}
+              <footer className="invoice-paper-footer">
+                Generated by Velrona One · Billing ERP
+              </footer>
+            </article>
             {selected.status === "draft" && (
               <button
                 className="primary wide"
@@ -1643,6 +1931,16 @@ export default function Home() {
                       ).toFixed(2)}
                       required
                     />
+                  </label>
+                  <label>
+                    Payment mode
+                    <select name="paymentMode" defaultValue="bank_transfer">
+                      <option value="cash">Cash</option>
+                      <option value="upi">UPI</option>
+                      <option value="bank_transfer">Bank transfer</option>
+                      <option value="card">Card</option>
+                      <option value="other">Other</option>
+                    </select>
                   </label>
                   <label>
                     Reference

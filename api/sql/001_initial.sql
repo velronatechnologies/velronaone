@@ -80,6 +80,17 @@ CREATE TABLE IF NOT EXISTS finance.invoices (
   UNIQUE (organization_id, id),
   FOREIGN KEY (organization_id, customer_id) REFERENCES core.parties(organization_id, id)
 );
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS billing_period text;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS sac_code text;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS reverse_charge boolean NOT NULL DEFAULT false;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS discount_minor bigint NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS taxable_minor bigint NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS cgst_rate_bps integer NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS cgst_minor bigint NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS sgst_rate_bps integer NOT NULL DEFAULT 0;
+ALTER TABLE finance.invoices ADD COLUMN IF NOT EXISTS sgst_minor bigint NOT NULL DEFAULT 0;
+UPDATE finance.invoices SET taxable_minor=total_minor
+  WHERE taxable_minor=0 AND discount_minor=0 AND cgst_minor=0 AND sgst_minor=0 AND total_minor>0;
 CREATE TABLE IF NOT EXISTS finance.invoice_lines (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id uuid NOT NULL,
@@ -95,11 +106,18 @@ CREATE TABLE IF NOT EXISTS finance.payments (
   invoice_id uuid NOT NULL,
   amount_minor bigint NOT NULL CHECK (amount_minor > 0),
   reference text NOT NULL,
+  payment_mode text NOT NULL DEFAULT 'other' CHECK (payment_mode IN ('cash', 'upi', 'bank_transfer', 'card', 'other')),
   received_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (organization_id, id),
   UNIQUE (organization_id, invoice_id, reference),
   FOREIGN KEY (organization_id, invoice_id) REFERENCES finance.invoices(organization_id, id)
 );
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS payment_mode text NOT NULL DEFAULT 'other';
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'finance.payments'::regclass AND conname = 'payments_payment_mode_check') THEN
+    ALTER TABLE finance.payments ADD CONSTRAINT payments_payment_mode_check CHECK (payment_mode IN ('cash', 'upi', 'bank_transfer', 'card', 'other'));
+  END IF;
+END $$;
 DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'finance.payments'::regclass AND conname = 'payments_org_id_unique') THEN
     ALTER TABLE finance.payments ADD CONSTRAINT payments_org_id_unique UNIQUE (organization_id, id);
