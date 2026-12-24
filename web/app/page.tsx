@@ -56,9 +56,14 @@ type WhatsAppHistory = {
 type Tab = "overview" | "invoices" | "customers" | "accounts";
 const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
-  { key: "invoices", label: "Billing" },
+  { key: "invoices", label: "Invoices" },
   { key: "customers", label: "Customers" },
-  { key: "accounts", label: "Accounts" },
+  { key: "accounts", label: "Chart of accounts" },
+];
+const navGroups: { label: string; items: Tab[] }[] = [
+  { label: "OVERVIEW", items: ["overview"] },
+  { label: "SALES", items: ["invoices", "customers"] },
+  { label: "FINANCE", items: ["accounts"] },
 ];
 
 function money(minor: string | number, currency = "USD") {
@@ -586,6 +591,18 @@ export default function Home() {
   const paidCount = invoices.filter(
     (invoice) => invoice.status === "paid",
   ).length;
+  const overdueInvoices = invoices.filter(
+    (invoice) =>
+      invoice.status === "issued" &&
+      invoice.due_at.slice(0, 10) < localDateKey(),
+  );
+  const overdue = totalsByCurrency(
+    overdueInvoices,
+    (invoice) => Number(invoice.total_minor) - Number(invoice.paid_minor),
+  );
+  const issuedInvoices = invoices.filter(
+    (invoice) => invoice.status === "issued",
+  );
   const globalTerm = globalQuery.trim().toLowerCase();
   const globalResults = globalTerm
     ? [
@@ -669,24 +686,54 @@ export default function Home() {
             <span>BILLING ERP WORKSPACE</span>
           </div>
         </div>
-        <div className="nav-caption">WORKSPACE</div>
-        <nav>
-          {nav.map((item) => (
-            <button
-              key={item.key}
-              className={tab === item.key ? "active" : ""}
-              onClick={() => {
-                setTab(item.key);
-                setSelected(null);
-                setMessage("");
-              }}
-            >
-              <span className="nav-icon">
-                <NavIcon kind={item.key} />
-              </span>
-              {item.label}
-              {tab === item.key && <span className="active-arrow">›</span>}
-            </button>
+        <div className="organization-switcher">
+          <span className="organization-avatar">
+            {(organization?.trade_name || organization?.name || "V")
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((part) => part[0])
+              .join("")
+              .toUpperCase()}
+          </span>
+          <span className="organization-switcher-copy">
+            <strong>
+              {organization?.trade_name ||
+                organization?.name ||
+                "Your business"}
+            </strong>
+            <small>Billing workspace</small>
+          </span>
+          <span className="organization-switcher-chevron" aria-hidden="true">
+            ⌄
+          </span>
+        </div>
+        <nav aria-label="Main navigation" className="sidebar-navigation">
+          {navGroups.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <div className="nav-caption">{group.label}</div>
+              {group.items.map((key) => {
+                const item = nav.find((entry) => entry.key === key)!;
+                return (
+                  <button
+                    key={item.key}
+                    className={tab === item.key ? "active" : ""}
+                    onClick={() => {
+                      setTab(item.key);
+                      setSelected(null);
+                      setMessage("");
+                    }}
+                  >
+                    <span className="nav-icon">
+                      <NavIcon kind={item.key} />
+                    </span>
+                    {item.label}
+                    {tab === item.key && (
+                      <span className="active-arrow">›</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           ))}
         </nav>
         <div className="sidebar-bottom">
@@ -761,7 +808,12 @@ export default function Home() {
         <main className="content">
           <div className="page-heading">
             <div>
-              <p className="eyebrow">VELRONA ONE · WORKSPACE</p>
+              <p className="eyebrow">
+                {organization?.trade_name ||
+                  organization?.name ||
+                  "VELRONA ONE"}{" "}
+                · WORKSPACE
+              </p>
               <h1>
                 {tab === "overview"
                   ? "Dashboard"
@@ -785,6 +837,15 @@ export default function Home() {
                   year: "numeric",
                 })}
               </span>
+              {tab === "overview" && (
+                <button
+                  className="primary new-invoice-button"
+                  type="button"
+                  onClick={() => setTab("invoices")}
+                >
+                  <span aria-hidden="true">＋</span> New invoice
+                </button>
+              )}
             </div>
           </div>
           {message && (
@@ -797,54 +858,80 @@ export default function Home() {
           )}
           {tab === "overview" && (
             <>
+              <section className="quick-actions" aria-label="Quick actions">
+                <div className="quick-actions-copy">
+                  <span className="eyebrow">GET STARTED</span>
+                  <strong>What would you like to do?</strong>
+                  <span>Common billing tasks, all in one place.</span>
+                </div>
+                <div className="quick-actions-buttons">
+                  <button type="button" onClick={() => setTab("invoices")}>
+                    <span className="quick-action-icon">＋</span>
+                    <span>
+                      <strong>Create invoice</strong>
+                      <small>Bill a customer</small>
+                    </span>
+                    <b>→</b>
+                  </button>
+                  <button type="button" onClick={() => setTab("customers")}>
+                    <span className="quick-action-icon">♙</span>
+                    <span>
+                      <strong>Add customer</strong>
+                      <small>Save a billing contact</small>
+                    </span>
+                    <b>→</b>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const invoice = issuedInvoices[0];
+                      if (invoice) void openInvoice(invoice.id);
+                      else setTab("invoices");
+                    }}
+                  >
+                    <span className="quick-action-icon">↙</span>
+                    <span>
+                      <strong>Record payment</strong>
+                      <small>Update an invoice balance</small>
+                    </span>
+                    <b>→</b>
+                  </button>
+                </div>
+              </section>
               <div className="stats-grid">
                 <div className="stat-card">
                   <div className="stat-label">
-                    OUTSTANDING <span>↗</span>
+                    <span className="metric-title">Outstanding</span>
+                    <span className="metric-icon receivable-icon">↗</span>
                   </div>
                   <strong>{outstanding}</strong>
-                  <small>Open invoice balance</small>
-                  <div className="stat-rule">
-                    <i
-                      style={{
-                        width: `${Math.min(100, invoices.length * 12)}%`,
-                      }}
-                    />
-                  </div>
+                  <small>
+                    Balance across {issuedInvoices.length} open invoices
+                  </small>
                 </div>
                 <div className="stat-card">
                   <div className="stat-label">
-                    ISSUED INVOICES <span>▤</span>
+                    <span className="metric-title">Overdue</span>
+                    <span className="metric-icon overdue-icon">!</span>
                   </div>
-                  <strong>{pendingCount}</strong>
-                  <small>Awaiting full payment</small>
-                  <div className="stat-rule">
-                    <i
-                      style={{ width: `${Math.min(100, pendingCount * 16)}%` }}
-                    />
-                  </div>
+                  <strong>{overdue}</strong>
+                  <small>{overdueInvoices.length} invoices past due</small>
                 </div>
                 <div className="stat-card">
                   <div className="stat-label">
-                    PAYMENTS RECEIVED <span>↙</span>
+                    <span className="metric-title">Collected</span>
+                    <span className="metric-icon collected-icon">✓</span>
                   </div>
                   <strong>{paid}</strong>
-                  <small>Recorded across {paidCount} invoices</small>
-                  <div className="stat-rule">
-                    <i style={{ width: `${Math.min(100, paidCount * 16)}%` }} />
-                  </div>
+                  <small>Payments recorded across your invoices</small>
                 </div>
                 <div className="stat-card">
                   <div className="stat-label">
-                    CUSTOMERS <span>◉</span>
+                    <span className="metric-title">Customers</span>
+                    <span className="metric-icon customer-icon">♙</span>
                   </div>
                   <strong>{customerCount}</strong>
-                  <small>Active billing contacts</small>
-                  <div className="stat-rule">
-                    <i
-                      style={{ width: `${Math.min(100, customerCount * 16)}%` }}
-                    />
-                  </div>
+                  <small>Billing contacts in your workspace</small>
                 </div>
               </div>
               <div className="dashboard-mid">
@@ -857,7 +944,9 @@ export default function Home() {
                     <div
                       className="donut"
                       style={{
-                        background: `conic-gradient(#2dbb88 ${invoices.length ? (paidCount / invoices.length) * 360 : 0}deg, #858991 0deg ${invoices.length ? ((paidCount + pendingCount) / invoices.length) * 360 : 150}deg, #35373b 0deg)`,
+                        background: invoices.length
+                          ? `conic-gradient(#12b76a ${((paidCount / invoices.length) * 360).toFixed(1)}deg, #5687e8 0deg ${(((paidCount + pendingCount) / invoices.length) * 360).toFixed(1)}deg, #e4e7ec 0deg)`
+                          : "#e4e7ec",
                       }}
                     >
                       <div />
