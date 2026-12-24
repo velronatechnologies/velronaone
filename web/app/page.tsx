@@ -20,15 +20,25 @@ type Invoice = {
   total_minor: string;
   paid_minor: string;
   due_at: string;
+  created_at: string;
+  issued_at: string | null;
 };
 type Detail = Invoice & {
+  customer_name: string;
+  customer_email: string | null;
   customer_phone_e164: string | null;
   customer_whatsapp_opt_in_at: string | null;
   lines: { description: string; quantity: number; unit_price_minor: string }[];
   payments: { id: string; amount_minor: string; reference: string }[];
   whatsappMessages: WhatsAppHistory[];
 };
-type WhatsAppHistory = { id: string; message_type: "invoice" | "reminder" | "receipt"; status: "sent" | "failed"; error_code: string | null; created_at: string };
+type WhatsAppHistory = {
+  id: string;
+  message_type: "invoice" | "reminder" | "receipt";
+  status: "sent" | "failed";
+  error_code: string | null;
+  created_at: string;
+};
 type Tab = "overview" | "invoices" | "customers" | "accounts";
 const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
@@ -61,6 +71,21 @@ function totalsByCurrency(
 function field(form: FormData, name: string) {
   return String(form.get(name) || "").trim();
 }
+function localDateKey(date = new Date()) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+function invoiceDueLabel(value: string) {
+  const date = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  return new Intl.DateTimeFormat("en-US", {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).format(date);
+}
+function dateAfterDays(days: number) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
 
 export default function Home() {
   const [token, setToken] = useState("");
@@ -74,6 +99,8 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [invoiceLineCount, setInvoiceLineCount] = useState(1);
+  const [globalQuery, setGlobalQuery] = useState("");
 
   useEffect(() => {
     setToken(localStorage.getItem("velrona_token") || "");
@@ -110,12 +137,13 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     if (!token) return;
-    const [nextAccounts, nextParties, nextInvoices, whatsAppStatus] = await Promise.all([
-      api<Account[]>("/finance/accounts"),
-      api<Party[]>("/parties"),
-      api<Invoice[]>("/finance/invoices"),
-      api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
-    ]);
+    const [nextAccounts, nextParties, nextInvoices, whatsAppStatus] =
+      await Promise.all([
+        api<Account[]>("/finance/accounts"),
+        api<Party[]>("/parties"),
+        api<Invoice[]>("/finance/invoices"),
+        api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
+      ]);
     setAccounts(nextAccounts);
     setParties(nextParties);
     setInvoices(nextInvoices);
@@ -173,15 +201,13 @@ export default function Home() {
     const form = event.currentTarget;
     const data = new FormData(form);
     void run(async () => {
-      const created = await api<Party>("/parties", "POST", {
+      await api<Party>("/parties", "POST", {
         kind: "customer",
         name: field(data, "name"),
         email: field(data, "email") || undefined,
+        phoneE164: field(data, "phone") || undefined,
+        whatsappOptIn: data.get("whatsappOptIn") === "on",
       });
-      const phone = field(data, "phone");
-      if (phone && data.get("whatsappOptIn") === "on") {
-        await api(`/parties/${created.id}/whatsapp-consent`, "POST", { phoneE164: phone, optedIn: true });
-      }
       await refresh();
       form.reset();
       setMessage("Customer added.");
@@ -207,41 +233,47 @@ export default function Home() {
     const form = event.currentTarget;
     const data = new FormData(form);
     void run(async () => {
-      const quantity = Number(field(data, "quantity"));
-      const price = Number(field(data, "price"));
-      if (
-        !Number.isInteger(quantity) ||
-        quantity < 1 ||
-        !Number.isFinite(price) ||
-        price <= 0 ||
-        Math.round(price * 100) !== price * 100
-      )
-        throw new Error(
-          "Enter a positive quantity and price with at most two decimals.",
-        );
+      const lines = data.getAll("description").map((description, index) => {
+        const quantity = Number(data.getAll("quantity")[index]);
+        const price = Number(data.getAll("price")[index]);
+        if (
+          !String(description).trim() ||
+          !Number.isSafeInteger(quantity) ||
+          quantity < 1 ||
+          !Number.isFinite(price) ||
+          price <= 0 ||
+          Math.round(price * 100) !== price * 100
+        ) {
+          throw new Error(
+            `Check line item ${index + 1}: enter a description, a positive whole quantity, and a price with up to two decimals.`,
+          );
+        }
+        return {
+          description: String(description).trim(),
+          quantity,
+          unitPriceMinor: Math.round(price * 100),
+        };
+      });
       const created = await api<{ id: string }>("/finance/invoices", "POST", {
         customerId: field(data, "customerId"),
         number: field(data, "number"),
         currency: field(data, "currency"),
         dueAt: field(data, "dueAt"),
-        lines: [
-          {
-            description: field(data, "description"),
-            quantity,
-            unitPriceMinor: Math.round(price * 100),
-          },
-        ],
+        lines,
       });
       await refresh();
       await openInvoice(created.id);
       form.reset();
+      setInvoiceLineCount(1);
       setMessage("Draft invoice created.");
     });
   }
   async function openInvoice(id: string) {
     const [invoice, whatsappMessages] = await Promise.all([
       api<Omit<Detail, "whatsappMessages">>(`/finance/invoices/${id}`),
-      api<WhatsAppHistory[]>(`/finance/invoices/${id}/whatsapp`).catch(() => []),
+      api<WhatsAppHistory[]>(`/finance/invoices/${id}/whatsapp`).catch(
+        () => [],
+      ),
     ]);
     setSelected({ ...invoice, whatsappMessages });
   }
@@ -253,10 +285,22 @@ export default function Home() {
       setMessage("Invoice issued.");
     });
   }
-  function sendWhatsApp(id: string, type: "invoice" | "reminder" | "receipt", paymentId?: string) {
+  function sendWhatsApp(
+    id: string,
+    type: "invoice" | "reminder" | "receipt",
+    paymentId?: string,
+  ) {
     void run(async () => {
-      await api(`/finance/invoices/${id}/whatsapp/${type}`, "POST", paymentId ? { paymentId } : {});
-      await refresh(); await openInvoice(id); setMessage(`WhatsApp ${type} message accepted by Meta. Delivery status updates require webhooks.`);
+      await api(
+        `/finance/invoices/${id}/whatsapp/${type}`,
+        "POST",
+        paymentId ? { paymentId } : {},
+      );
+      await refresh();
+      await openInvoice(id);
+      setMessage(
+        `WhatsApp ${type} message accepted by Meta. Delivery status updates require webhooks.`,
+      );
     });
   }
   function recordPayment(event: FormEvent<HTMLFormElement>, id: string) {
@@ -299,9 +343,9 @@ export default function Home() {
           <p>Welcome to Velrona One, your unified ERP workspace.</p>
           <div className="auth-decoration">
             <span>Billing</span>
-            <span>Inventory</span>
-            <span>CRM</span>
-            <span>People</span>
+            <span>Invoices</span>
+            <span>Payments</span>
+            <span>Customers</span>
           </div>
         </div>
         <section className="auth-card">
@@ -383,6 +427,77 @@ export default function Home() {
   const paidCount = invoices.filter(
     (invoice) => invoice.status === "paid",
   ).length;
+  const globalTerm = globalQuery.trim().toLowerCase();
+  const globalResults = globalTerm
+    ? [
+        ...invoices
+          .filter((invoice) =>
+            `${invoice.number} ${invoice.customer}`
+              .toLowerCase()
+              .includes(globalTerm),
+          )
+          .slice(0, 4)
+          .map((invoice) => ({
+            type: "Invoice",
+            label: `${invoice.number} · ${invoice.customer}`,
+            action: () => {
+              setGlobalQuery("");
+              void openInvoice(invoice.id);
+            },
+          })),
+        ...parties
+          .filter(
+            (party) =>
+              party.kind === "customer" &&
+              `${party.name} ${party.email || ""}`
+                .toLowerCase()
+                .includes(globalTerm),
+          )
+          .slice(0, 3)
+          .map((party) => ({
+            type: "Customer",
+            label: party.name,
+            action: () => {
+              setTab("customers");
+              setGlobalQuery("");
+            },
+          })),
+        ...accounts
+          .filter((account) =>
+            `${account.code} ${account.name}`
+              .toLowerCase()
+              .includes(globalTerm),
+          )
+          .slice(0, 3)
+          .map((account) => ({
+            type: "Account",
+            label: `${account.code} · ${account.name}`,
+            action: () => {
+              setTab("accounts");
+              setGlobalQuery("");
+            },
+          })),
+      ].slice(0, 7)
+    : [];
+  const invoiceActivity = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date();
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - 6 + index);
+    const key = date.toISOString().slice(0, 10);
+    return {
+      label: new Intl.DateTimeFormat("en-US", {
+        weekday: "short",
+        timeZone: "UTC",
+      }).format(date),
+      count: invoices.filter(
+        (invoice) => invoice.created_at?.slice(0, 10) === key,
+      ).length,
+    };
+  });
+  const maxInvoiceActivity = Math.max(
+    1,
+    ...invoiceActivity.map((day) => day.count),
+  );
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -427,12 +542,55 @@ export default function Home() {
       </aside>
       <div className="main-wrap">
         <header className="topbar">
-          <div className="searchbar">
-            <span>⌕</span>
-            <input
-              aria-label="Search workspace"
-              placeholder="Search invoices, customers, accounts…"
-            />
+          <div className="search-wrap">
+            <div className="searchbar">
+              <span>⌕</span>
+              <input
+                aria-label="Search workspace"
+                placeholder="Search invoices, customers, accounts…"
+                value={globalQuery}
+                onChange={(event) => setGlobalQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setGlobalQuery("");
+                  if (event.key === "Enter" && globalResults[0])
+                    globalResults[0].action();
+                }}
+              />
+              {globalQuery && (
+                <button
+                  className="search-clear"
+                  type="button"
+                  aria-label="Clear search"
+                  onClick={() => setGlobalQuery("")}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+            {globalTerm && (
+              <div
+                className="search-results"
+                role="listbox"
+                aria-label="Workspace search results"
+              >
+                {globalResults.length ? (
+                  globalResults.map((result, index) => (
+                    <button
+                      key={`${result.type}-${result.label}-${index}`}
+                      role="option"
+                      aria-selected="false"
+                      onClick={result.action}
+                    >
+                      <span>{result.type}</span>
+                      <strong>{result.label}</strong>
+                      <b>→</b>
+                    </button>
+                  ))
+                ) : (
+                  <p>No invoices, customers, or accounts found.</p>
+                )}
+              </div>
+            )}
           </div>
           <div className="topbar-right">
             <span className="status">
@@ -571,7 +729,7 @@ export default function Home() {
                 </section>
                 <section className="panel tracking-panel">
                   <div className="panel-heading">
-                    <h2>Recent activity</h2>
+                    <h2>Recent invoices</h2>
                     <button
                       className="text-button"
                       onClick={() => setTab("invoices")}
@@ -603,66 +761,36 @@ export default function Home() {
                     onOpen={(id) => void openInvoice(id)}
                   />
                 </section>
-                <section className="panel inventory-card">
+                <section className="panel invoice-volume-panel">
                   <div className="panel-heading">
-                    <h2>Billing activity</h2>
-                    <span className="muted">Invoice totals</span>
+                    <h2>Invoice volume</h2>
+                    <span className="muted">Created · last 7 days</span>
                   </div>
-                  <div className="mini-chart">
-                    <div className="chart-y">
-                      <span>100</span>
-                      <span>75</span>
-                      <span>50</span>
-                      <span>25</span>
-                      <span>0</span>
-                    </div>
-                    <svg
-                      viewBox="0 0 320 130"
-                      preserveAspectRatio="none"
-                      role="img"
-                      aria-label="Invoice activity illustration"
-                    >
-                      <defs>
-                        <linearGradient
-                          id="chartFill"
-                          x1="0"
-                          y1="0"
-                          x2="0"
-                          y2="1"
-                        >
-                          <stop
-                            offset="0"
-                            stopColor="#696d74"
-                            stopOpacity=".85"
+                  <div
+                    className="invoice-volume-chart"
+                    role="img"
+                    aria-label="Invoices created each day over the last 7 days"
+                  >
+                    {invoiceActivity.map((day) => (
+                      <div className="invoice-volume-day" key={day.label}>
+                        <span>{day.count}</span>
+                        <div className="invoice-volume-track">
+                          <i
+                            style={{
+                              height: `${Math.max(3, (day.count / maxInvoiceActivity) * 100)}%`,
+                            }}
                           />
-                          <stop
-                            offset="1"
-                            stopColor="#24262a"
-                            stopOpacity=".4"
-                          />
-                        </linearGradient>
-                      </defs>
-                      <path
-                        d="M0 110 C22 100 29 68 50 76 S77 99 96 60 S124 87 146 50 S177 81 196 39 S223 76 247 55 S275 80 295 45 S310 61 320 36 L320 130 L0 130Z"
-                        fill="url(#chartFill)"
-                      />
-                      <path
-                        d="M0 110 C22 100 29 68 50 76 S77 99 96 60 S124 87 146 50 S177 81 196 39 S223 76 247 55 S275 80 295 45 S310 61 320 36"
-                        fill="none"
-                        stroke="#858991"
-                        strokeWidth="2"
-                      />
-                    </svg>
+                        </div>
+                        <small>{day.label}</small>
+                      </div>
+                    ))}
                   </div>
-                  <div className="chart-x">
-                    <span>Mon</span>
-                    <span>Tue</span>
-                    <span>Wed</span>
-                    <span>Thu</span>
-                    <span>Fri</span>
-                    <span>Sat</span>
-                    <span>Sun</span>
-                  </div>
+                  {!invoices.length && (
+                    <p className="volume-empty">
+                      Invoice activity will appear here when you create
+                      invoices.
+                    </p>
+                  )}
                 </section>
               </div>
             </>
@@ -673,8 +801,10 @@ export default function Home() {
                 <section className="panel">
                   <div className="panel-heading">
                     <div>
-                      <h2>New invoice</h2>
-                      <p className="muted">Start with one line item</p>
+                      <h2>Create invoice</h2>
+                      <p className="muted">
+                        Add a customer, due date, and one or more items.
+                      </p>
                     </div>
                     <span className="panel-icon">＋</span>
                   </div>
@@ -696,7 +826,12 @@ export default function Home() {
                     </label>
                     <label>
                       Invoice number
-                      <input name="number" placeholder="INV-001" required />
+                      <input
+                        name="number"
+                        placeholder="e.g. INV-2026-001"
+                        autoComplete="off"
+                        required
+                      />
                     </label>
                     <label>
                       Currency
@@ -709,37 +844,81 @@ export default function Home() {
                     </label>
                     <label>
                       Due date
-                      <input name="dueAt" type="date" required />
-                    </label>
-                    <label className="full">
-                      Description
                       <input
-                        name="description"
-                        placeholder="Service or product"
+                        name="dueAt"
+                        type="date"
+                        min={dateAfterDays(0)}
+                        defaultValue={dateAfterDays(30)}
                         required
                       />
                     </label>
-                    <label>
-                      Quantity
-                      <input
-                        name="quantity"
-                        type="number"
-                        min="1"
-                        defaultValue="1"
-                        required
-                      />
-                    </label>
-                    <label>
-                      Unit price
-                      <input
-                        name="price"
-                        type="number"
-                        min="0.01"
-                        step="0.01"
-                        placeholder="0.00"
-                        required
-                      />
-                    </label>
+                    <div className="invoice-line-editor full">
+                      <div className="invoice-line-head">
+                        <strong>Line items</strong>
+                        <span>Description · quantity · unit price</span>
+                      </div>
+                      {Array.from({ length: invoiceLineCount }, (_, index) => (
+                        <div className="invoice-line-row" key={index}>
+                          <label>
+                            Description
+                            <input
+                              name="description"
+                              placeholder="Service or product"
+                              required
+                            />
+                          </label>
+                          <label>
+                            Qty
+                            <input
+                              name="quantity"
+                              type="number"
+                              min="1"
+                              step="1"
+                              defaultValue="1"
+                              required
+                            />
+                          </label>
+                          <label>
+                            Unit price
+                            <input
+                              name="price"
+                              type="number"
+                              min="0.01"
+                              step="0.01"
+                              placeholder="0.00"
+                              required
+                            />
+                          </label>
+                          {invoiceLineCount > 1 &&
+                            index === invoiceLineCount - 1 && (
+                              <button
+                                type="button"
+                                className="remove-line"
+                                aria-label="Remove last line item"
+                                onClick={() =>
+                                  setInvoiceLineCount((count) =>
+                                    Math.max(1, count - 1),
+                                  )
+                                }
+                              >
+                                ×
+                              </button>
+                            )}
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="add-line"
+                        disabled={invoiceLineCount >= 20}
+                        onClick={() =>
+                          setInvoiceLineCount((count) =>
+                            Math.min(20, count + 1),
+                          )
+                        }
+                      >
+                        ＋ Add line item
+                      </button>
+                    </div>
                     <button
                       className="primary full"
                       disabled={busy || customerCount === 0}
@@ -796,6 +975,7 @@ export default function Home() {
               <InvoiceTable
                 invoices={invoices}
                 onOpen={(id) => void openInvoice(id)}
+                controls
               />
             </>
           )}
@@ -829,8 +1009,20 @@ export default function Home() {
                         placeholder="billing@company.com"
                       />
                     </label>
-                    <label>WhatsApp number <small>include country code, e.g. +14155552671</small><input name="phone" type="tel" placeholder="+14155552671" pattern="\+[1-9][0-9]{7,14}" /></label>
-                    <label className="consent-check"><input name="whatsappOptIn" type="checkbox" />Customer has agreed to WhatsApp messages</label>
+                    <label>
+                      WhatsApp number{" "}
+                      <small>include country code, e.g. +14155552671</small>
+                      <input
+                        name="phone"
+                        type="tel"
+                        placeholder="+14155552671"
+                        pattern="\+[1-9][0-9]{7,14}"
+                      />
+                    </label>
+                    <label className="consent-check">
+                      <input name="whatsappOptIn" type="checkbox" />
+                      Customer has agreed to WhatsApp messages
+                    </label>
                     <button className="primary" disabled={busy}>
                       Add customer →
                     </button>
@@ -972,9 +1164,23 @@ export default function Home() {
               <span className={`badge ${selected.status}`}>
                 {selected.status}
               </span>
-              <span>Due {new Date(selected.due_at).toLocaleDateString()}</span>
+              <span>Due {invoiceDueLabel(selected.due_at)}</span>
               <span>{selected.currency}</span>
             </div>
+            <div className="invoice-customer-block">
+              <span className="invoice-customer-label">BILL TO</span>
+              <strong>{selected.customer_name}</strong>
+              {selected.customer_email && (
+                <span>{selected.customer_email}</span>
+              )}
+            </div>
+            <button
+              className="print-invoice"
+              type="button"
+              onClick={() => window.print()}
+            >
+              Print invoice
+            </button>
             <div className="total-line">
               <span>Invoice total</span>
               <strong>{money(selected.total_minor, selected.currency)}</strong>
@@ -1039,27 +1245,100 @@ export default function Home() {
                       : " · Customer consent not recorded"}
                   </p>
                 </div>
-                <span className={`whatsapp-ready ${whatsAppMissing.length ? "not-ready" : "ready"}`}>
+                <span
+                  className={`whatsapp-ready ${whatsAppMissing.length ? "not-ready" : "ready"}`}
+                >
                   {whatsAppMissing.length ? "Setup needed" : "Ready"}
                 </span>
               </div>
-              {whatsAppMissing.length > 0 && <p className="whatsapp-note">Set these private API environment values to enable sends: {whatsAppMissing.join(", ")}.</p>}
-              {(!selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at) && <p className="whatsapp-note">Add a valid customer WhatsApp number and record their opt-in before sending.</p>}
+              {whatsAppMissing.length > 0 && (
+                <p className="whatsapp-note">
+                  Set these private API environment values to enable sends:{" "}
+                  {whatsAppMissing.join(", ")}.
+                </p>
+              )}
+              {(!selected.customer_phone_e164 ||
+                !selected.customer_whatsapp_opt_in_at) && (
+                <p className="whatsapp-note">
+                  Add a valid customer WhatsApp number and record their opt-in
+                  before sending.
+                </p>
+              )}
               <div className="whatsapp-actions">
-                {selected.status !== "draft" && <button className="secondary-action" disabled={busy || whatsAppMissing.length > 0 || !selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at} onClick={() => sendWhatsApp(selected.id, "invoice")}>Send invoice</button>}
-                {selected.status !== "draft" && <button className="secondary-action" disabled={busy || whatsAppMissing.length > 0 || !selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at || selected.status === "paid"} onClick={() => sendWhatsApp(selected.id, "reminder")}>Send payment reminder</button>}
-                {selected.payments.map(payment => <button key={`receipt-${payment.id}`} className="secondary-action" disabled={busy || whatsAppMissing.length > 0 || !selected.customer_phone_e164 || !selected.customer_whatsapp_opt_in_at} onClick={() => sendWhatsApp(selected.id, "receipt", payment.id)}>Send receipt · {payment.reference}</button>)}
+                {selected.status !== "draft" && (
+                  <button
+                    className="secondary-action"
+                    disabled={
+                      busy ||
+                      whatsAppMissing.length > 0 ||
+                      !selected.customer_phone_e164 ||
+                      !selected.customer_whatsapp_opt_in_at
+                    }
+                    onClick={() => sendWhatsApp(selected.id, "invoice")}
+                  >
+                    Send invoice
+                  </button>
+                )}
+                {selected.status !== "draft" && (
+                  <button
+                    className="secondary-action"
+                    disabled={
+                      busy ||
+                      whatsAppMissing.length > 0 ||
+                      !selected.customer_phone_e164 ||
+                      !selected.customer_whatsapp_opt_in_at ||
+                      selected.status === "paid"
+                    }
+                    onClick={() => sendWhatsApp(selected.id, "reminder")}
+                  >
+                    Send payment reminder
+                  </button>
+                )}
+                {selected.payments.map((payment) => (
+                  <button
+                    key={`receipt-${payment.id}`}
+                    className="secondary-action"
+                    disabled={
+                      busy ||
+                      whatsAppMissing.length > 0 ||
+                      !selected.customer_phone_e164 ||
+                      !selected.customer_whatsapp_opt_in_at
+                    }
+                    onClick={() =>
+                      sendWhatsApp(selected.id, "receipt", payment.id)
+                    }
+                  >
+                    Send receipt · {payment.reference}
+                  </button>
+                ))}
               </div>
               <div className="whatsapp-history">
                 <strong>Recent message activity</strong>
-                {selected.whatsappMessages.length ? selected.whatsappMessages.map(item => (
-                  <div className="whatsapp-history-row" key={item.id}>
-                    <span>{item.message_type} · {new Date(item.created_at).toLocaleString()}</span>
-                    <span className={item.status === "sent" ? "history-accepted" : "history-failed"}>
-                      {item.status === "sent" ? "Accepted by Meta" : `Failed${item.error_code ? ` · ${item.error_code}` : ""}`}
-                    </span>
-                  </div>
-                )) : <p className="muted">No WhatsApp messages sent for this invoice yet.</p>}
+                {selected.whatsappMessages.length ? (
+                  selected.whatsappMessages.map((item) => (
+                    <div className="whatsapp-history-row" key={item.id}>
+                      <span>
+                        {item.message_type} ·{" "}
+                        {new Date(item.created_at).toLocaleString()}
+                      </span>
+                      <span
+                        className={
+                          item.status === "sent"
+                            ? "history-accepted"
+                            : "history-failed"
+                        }
+                      >
+                        {item.status === "sent"
+                          ? "Accepted by Meta"
+                          : `Failed${item.error_code ? ` · ${item.error_code}` : ""}`}
+                      </span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="muted">
+                    No WhatsApp messages sent for this invoice yet.
+                  </p>
+                )}
               </div>
             </section>
             {selected.status === "issued" && (
@@ -1076,6 +1355,11 @@ export default function Home() {
                       type="number"
                       min="0.01"
                       step="0.01"
+                      defaultValue={(
+                        (Number(selected.total_minor) -
+                          Number(selected.paid_minor)) /
+                        100
+                      ).toFixed(2)}
                       required
                     />
                   </label>
@@ -1112,10 +1396,25 @@ function Empty({ label, description }: { label: string; description: string }) {
 function InvoiceTable({
   invoices,
   onOpen,
+  controls = false,
 }: {
   invoices: Invoice[];
   onOpen: (id: string) => void;
+  controls?: boolean;
 }) {
+  const [query, setQuery] = useState("");
+  const [status, setStatus] = useState("all");
+  const today = localDateKey();
+  const filtered = invoices.filter((invoice) => {
+    const matchesQuery = `${invoice.number} ${invoice.customer}`
+      .toLowerCase()
+      .includes(query.trim().toLowerCase());
+    const displayStatus =
+      invoice.status === "issued" && invoice.due_at.slice(0, 10) < today
+        ? "overdue"
+        : invoice.status;
+    return matchesQuery && (status === "all" || displayStatus === status);
+  });
   if (!invoices.length)
     return (
       <div className="panel">
@@ -1126,40 +1425,99 @@ function InvoiceTable({
       </div>
     );
   return (
-    <div className="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>INVOICE</th>
-            <th>CUSTOMER</th>
-            <th>DUE DATE</th>
-            <th>AMOUNT</th>
-            <th>STATUS</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {invoices.map((invoice) => (
-            <tr key={invoice.id} onClick={() => onOpen(invoice.id)}>
-              <td>
-                <strong>{invoice.number}</strong>
-              </td>
-              <td>{invoice.customer}</td>
-              <td>{new Date(invoice.due_at).toLocaleDateString()}</td>
-              <td>
-                <strong>{money(invoice.total_minor, invoice.currency)}</strong>
-              </td>
-              <td>
-                <span className={`badge ${invoice.status}`}>
-                  {invoice.status}
-                </span>
-              </td>
-              <td className="table-arrow">→</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <>
+      {controls && (
+        <div className="invoice-toolbar">
+          <label className="invoice-search">
+            <span aria-hidden="true">⌕</span>
+            <input
+              aria-label="Search invoices"
+              placeholder="Search by invoice or customer"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </label>
+          <label className="invoice-status-filter">
+            <span className="sr-only">Filter invoice status</span>
+            <select
+              value={status}
+              onChange={(event) => setStatus(event.target.value)}
+            >
+              <option value="all">All statuses</option>
+              <option value="draft">Draft</option>
+              <option value="issued">Issued</option>
+              <option value="overdue">Overdue</option>
+              <option value="paid">Paid</option>
+            </select>
+          </label>
+          <span className="invoice-result-count">
+            {filtered.length} of {invoices.length}
+          </span>
+        </div>
+      )}
+      {filtered.length ? (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>INVOICE</th>
+                <th>CUSTOMER</th>
+                <th>DUE DATE</th>
+                <th>AMOUNT</th>
+                <th>STATUS</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.map((invoice) => {
+                const overdue =
+                  invoice.status === "issued" &&
+                  invoice.due_at.slice(0, 10) < today;
+                return (
+                  <tr
+                    key={invoice.id}
+                    onClick={() => onOpen(invoice.id)}
+                    tabIndex={0}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onOpen(invoice.id);
+                      }
+                    }}
+                  >
+                    <td>
+                      <strong>{invoice.number}</strong>
+                    </td>
+                    <td>{invoice.customer}</td>
+                    <td>{invoiceDueLabel(invoice.due_at)}</td>
+                    <td>
+                      <strong>
+                        {money(invoice.total_minor, invoice.currency)}
+                      </strong>
+                    </td>
+                    <td>
+                      <span
+                        className={`badge ${overdue ? "overdue" : invoice.status}`}
+                      >
+                        {overdue ? "Overdue" : invoice.status}
+                      </span>
+                    </td>
+                    <td className="table-arrow">→</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="panel">
+          <Empty
+            label="No matching invoices"
+            description="Try another search or status filter."
+          />
+        </div>
+      )}
+    </>
   );
 }
 

@@ -14,10 +14,17 @@ const duplicate = (error: unknown, message: string): never => {
 @UseGuards(AuthGuard)
 export class FinanceController {
   @Post('parties')
-  async createParty(@Req() req: AuthedRequest, @Body() body: { kind?: string; name?: string; email?: string }) {
-    if (!['customer', 'vendor'].includes(body.kind || '') || !validText(body.name) || (body.email && body.email.length > 254)) throw new BadRequestException('Valid kind and name required');
-    const result = await query('INSERT INTO core.parties(organization_id,kind,name,email) VALUES($1,$2,$3,$4) RETURNING id,kind,name,email',
-      [req.principal.organizationId, body.kind, body.name.trim(), body.email?.trim() || null]);
+  async createParty(@Req() req: AuthedRequest, @Body() body: { kind?: string; name?: string; email?: string; phoneE164?: string; whatsappOptIn?: boolean }) {
+    const email = body.email?.trim() || null;
+    const phone = body.phoneE164?.trim() || null;
+    if (!['customer', 'vendor'].includes(body.kind || '') || !validText(body.name) ||
+      (email && (email.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))) ||
+      (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) || (body.whatsappOptIn && !phone) ||
+      (body.whatsappOptIn !== undefined && typeof body.whatsappOptIn !== 'boolean')) {
+      throw new BadRequestException('Enter a valid kind, name, email, E.164 phone number, and WhatsApp consent');
+    }
+    const result = await query('INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at',
+      [req.principal.organizationId, body.kind, body.name.trim(), email, phone, body.whatsappOptIn === true]);
     return result.rows[0];
   }
 
@@ -71,7 +78,7 @@ export class FinanceController {
 
   @Get('finance/invoices')
   async invoices(@Req() req: AuthedRequest) {
-    return (await query(`SELECT i.id,i.number,i.status,i.currency,i.due_at,i.total_minor,i.paid_minor,p.name AS customer
+    return (await query(`SELECT i.id,i.number,i.status,i.currency,i.due_at,i.total_minor,i.paid_minor,i.created_at,i.issued_at,p.name AS customer
       FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
       WHERE i.organization_id=$1 ORDER BY i.created_at DESC`, [req.principal.organizationId])).rows;
   }
@@ -80,7 +87,7 @@ export class FinanceController {
   async invoice(@Req() req: AuthedRequest, @Param('id') id: string) {
     if (!uuid(id)) throw new BadRequestException('Invalid invoice ID');
     const org = req.principal.organizationId;
-    const invoice = (await query(`SELECT i.*, p.phone_e164 AS customer_phone_e164,
+    const invoice = (await query(`SELECT i.*, p.name AS customer_name, p.email AS customer_email, p.phone_e164 AS customer_phone_e164,
       p.whatsapp_opt_in_at AS customer_whatsapp_opt_in_at
       FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
       WHERE i.organization_id=$1 AND i.id=$2`, [org,id])).rows[0];
