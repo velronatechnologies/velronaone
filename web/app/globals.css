@@ -3099,12 +3099,12 @@ tbody tr:hover {
   transform: translateY(-1px);
 }
 .product-button-dark {
-  background: var(--product-ink);
+  background: #2a6bc9;
   box-shadow: 0 7px 18px #1720331c;
   color: #fff;
 }
 .product-button-dark:hover {
-  background: #26324b;
+  background: #245caf;
 }
 .product-button span {
   font-size: 18px;
