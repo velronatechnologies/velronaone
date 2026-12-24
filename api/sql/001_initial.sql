@@ -190,3 +190,18 @@ CREATE TABLE IF NOT EXISTS finance.whatsapp_messages (
   FOREIGN KEY (organization_id, payment_id) REFERENCES finance.payments(organization_id, id)
 );
 CREATE INDEX IF NOT EXISTS whatsapp_messages_org_created_idx ON finance.whatsapp_messages(organization_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS finance.whatsapp_connections (
+  organization_id uuid PRIMARY KEY REFERENCES core.organizations(id),
+  business_id text,
+  waba_id text NOT NULL,
+  phone_number_id text NOT NULL,
+  display_phone_number text NOT NULL,
+  display_name text NOT NULL,
+  display_name_verified boolean NOT NULL DEFAULT false,
+  access_token_ciphertext bytea NOT NULL,
+  access_token_iv bytea NOT NULL,
+  access_token_tag bytea NOT NULL,
+  connected_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);

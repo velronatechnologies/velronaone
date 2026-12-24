@@ -2,6 +2,24 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 
+declare global {
+  interface Window {
+    FB?: {
+      init: (options: {
+        appId: string;
+        cookie: boolean;
+        xfbml: boolean;
+        version: string;
+      }) => void;
+      login: (
+        callback: (response: { authResponse?: { code?: string } }) => void,
+        options: Record<string, unknown>,
+      ) => void;
+    };
+    fbAsyncInit?: () => void;
+  }
+}
+
 type Party = {
   id: string;
   name: string;
@@ -124,6 +142,17 @@ type WhatsAppHistory = {
   error_code: string | null;
   created_at: string;
 };
+type WhatsAppConnection = {
+  ready: boolean;
+  missing: string[];
+  connected: boolean;
+  display_name: string | null;
+  display_phone_number: string | null;
+  display_name_verified: boolean;
+  connected_at: string | null;
+  embedded_signup_ready: boolean;
+  signup_missing: string[];
+};
 type Tab =
   | "overview"
   | "invoices"
@@ -132,7 +161,8 @@ type Tab =
   | "recurring"
   | "credit-notes"
   | "reminders"
-  | "reports";
+  | "reports"
+  | "whatsapp";
 const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
   { key: "invoices", label: "Invoices" },
@@ -142,6 +172,7 @@ const moduleTabs: { key: Tab; label: string }[] = [
   { key: "credit-notes", label: "Credit notes" },
   { key: "reminders", label: "Payment reminders" },
   { key: "reports", label: "GST reports" },
+  { key: "whatsapp", label: "WhatsApp setup" },
 ];
 const navGroups: { label: string; items: Tab[] }[] = [
   { label: "OVERVIEW", items: ["overview"] },
@@ -150,6 +181,7 @@ const navGroups: { label: string; items: Tab[] }[] = [
     items: ["invoices", "customers", "recurring", "credit-notes", "reminders"],
   },
   { label: "FINANCE", items: ["accounts", "reports"] },
+  { label: "INTEGRATIONS", items: ["whatsapp"] },
 ];
 
 function money(minor: string | number, currency = "USD") {
@@ -240,6 +272,8 @@ export default function Home() {
   const [reportTo, setReportTo] = useState(localDateKey());
   const [selected, setSelected] = useState<Detail | null>(null);
   const [whatsAppMissing, setWhatsAppMissing] = useState<string[]>([]);
+  const [whatsAppConnection, setWhatsAppConnection] =
+    useState<WhatsAppConnection | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
@@ -305,7 +339,7 @@ export default function Home() {
       api<Account[]>("/finance/accounts"),
       api<Party[]>("/parties"),
       api<Invoice[]>("/finance/invoices"),
-      api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
+      api<WhatsAppConnection>("/finance/whatsapp/status"),
       api<CreditNote[]>("/finance/credit-notes"),
       api<RecurringInvoice[]>("/finance/recurring"),
     ]);
@@ -316,6 +350,7 @@ export default function Home() {
     setCreditNotes(nextCredits);
     setRecurringInvoices(nextRecurring);
     setWhatsAppMissing(whatsAppStatus.missing);
+    setWhatsAppConnection(whatsAppStatus);
   }, [api, token]);
 
   useEffect(() => {
@@ -581,6 +616,138 @@ export default function Home() {
       `/finance/reports/gst?from=${reportFrom}&to=${reportTo}`,
     );
     setGstRows(rows);
+  }
+  function connectShopWhatsApp() {
+    void run(async () => {
+      const appId = process.env.NEXT_PUBLIC_META_APP_ID;
+      const configId = process.env.NEXT_PUBLIC_META_CONFIG_ID;
+      if (!appId || !configId)
+        throw new Error(
+          "Set NEXT_PUBLIC_META_APP_ID and NEXT_PUBLIC_META_CONFIG_ID in the web deployment first.",
+        );
+      if (!window.FB) {
+        await new Promise<void>((resolve, reject) => {
+          const timeout = window.setTimeout(
+            () =>
+              reject(
+                new Error(
+                  "Meta signup SDK did not load. Check the app ID and network.",
+                ),
+              ),
+            15000,
+          );
+          window.fbAsyncInit = () => {
+            window.clearTimeout(timeout);
+            window.FB?.init({
+              appId,
+              cookie: true,
+              xfbml: false,
+              version:
+                process.env.NEXT_PUBLIC_WHATSAPP_GRAPH_API_VERSION || "v23.0",
+            });
+            resolve();
+          };
+          const script = document.createElement("script");
+          script.async = true;
+          script.defer = true;
+          script.crossOrigin = "anonymous";
+          script.src = "https://connect.facebook.net/en_US/sdk.js";
+          script.onerror = () => {
+            window.clearTimeout(timeout);
+            reject(new Error("Could not load Meta signup SDK."));
+          };
+          document.head.appendChild(script);
+        });
+      }
+      if (!window.FB) throw new Error("Meta signup SDK is unavailable.");
+      const result = await new Promise<{
+        code: string;
+        wabaId: string;
+        phoneNumberId: string;
+        businessId?: string;
+      }>((resolve, reject) => {
+        let code: string | undefined;
+        let signup:
+          | { waba_id?: string; phone_number_id?: string; business_id?: string }
+          | undefined;
+        let settled = false;
+        const cleanup = () => {
+          settled = true;
+          window.clearTimeout(timeout);
+          window.removeEventListener("message", onMessage);
+        };
+        const finish = () => {
+          if (settled || !code || !signup?.waba_id || !signup.phone_number_id)
+            return;
+          cleanup();
+          resolve({
+            code,
+            wabaId: signup.waba_id,
+            phoneNumberId: signup.phone_number_id,
+            businessId: signup.business_id,
+          });
+        };
+        const onMessage = (event: MessageEvent) => {
+          if (
+            !["https://www.facebook.com", "https://web.facebook.com"].includes(
+              event.origin,
+            ) ||
+            event.data?.type !== "WA_EMBEDDED_SIGNUP"
+          )
+            return;
+          if (event.data.event === "FINISH") {
+            signup = event.data.data;
+            finish();
+          }
+          if (event.data.event === "CANCEL" || event.data.event === "ERROR") {
+            cleanup();
+            reject(
+              new Error(
+                "WhatsApp Business signup was cancelled or could not finish.",
+              ),
+            );
+          }
+        };
+        const timeout = window.setTimeout(() => {
+          cleanup();
+          reject(new Error("Meta signup timed out. Please try again."));
+        }, 180000);
+        window.addEventListener("message", onMessage);
+        window.FB!.login(
+          (response) => {
+            code = response.authResponse?.code;
+            if (!code) {
+              cleanup();
+              reject(new Error("Meta did not return an authorization code."));
+              return;
+            }
+            finish();
+          },
+          {
+            config_id: configId,
+            response_type: "code",
+            override_default_response_type: true,
+            extras: {
+              setup: {},
+              featureType: "whatsapp_business_app_onboarding",
+              sessionInfoVersion: "3",
+            },
+          },
+        );
+      });
+      await api("/finance/whatsapp/connect", "POST", result);
+      await refresh();
+      setMessage("This company’s WhatsApp Business number is connected.");
+    });
+  }
+  function disconnectShopWhatsApp() {
+    if (!window.confirm("Disconnect this company’s WhatsApp Business number?"))
+      return;
+    void run(async () => {
+      await api("/finance/whatsapp/disconnect", "POST", {});
+      await refresh();
+      setMessage("Company WhatsApp connection removed.");
+    });
   }
   function downloadGstCsv() {
     const columns: (keyof GstReportRow)[] = [
@@ -1167,7 +1334,9 @@ export default function Home() {
                             ? "Review adjustments issued against customer invoices."
                             : tab === "reminders"
                               ? "Follow up on open invoices and overdue balances."
-                              : "Review GST sales data and export a period report."}
+                              : tab === "reports"
+                                ? "Review GST sales data and export a period report."
+                                : "Connect this company’s WhatsApp Business number for branded billing messages."}
               </p>
             </div>
             <div className="heading-actions">
@@ -2435,6 +2604,135 @@ export default function Home() {
               )}
             </>
           )}
+          {tab === "whatsapp" && (
+            <div className="two-column">
+              <section className="panel">
+                <div className="panel-heading">
+                  <div>
+                    <h2>Company WhatsApp sender</h2>
+                    <p className="muted">
+                      Connect this workspace to its own WhatsApp Business
+                      Account.
+                    </p>
+                  </div>
+                  <span className="panel-icon">◉</span>
+                </div>
+                {whatsAppConnection?.connected ? (
+                  <div className="whatsapp-connection-summary">
+                    <span className="whatsapp-ready ready">Connected</span>
+                    <h3>{whatsAppConnection.display_name}</h3>
+                    <p>{whatsAppConnection.display_phone_number}</p>
+                    <p className="muted">
+                      {whatsAppConnection.display_name_verified
+                        ? "Meta verified this WhatsApp display name."
+                        : "The shop name is shown in Velrona while Meta approval is pending; recipients may see the current Meta-approved name."}
+                    </p>
+                    <p className="muted">
+                      Connected{" "}
+                      {whatsAppConnection.connected_at
+                        ? new Date(
+                            whatsAppConnection.connected_at,
+                          ).toLocaleString()
+                        : ""}
+                    </p>
+                    <button
+                      className="secondary-action"
+                      disabled={busy}
+                      onClick={disconnectShopWhatsApp}
+                    >
+                      Disconnect this number
+                    </button>
+                  </div>
+                ) : (
+                  <div className="whatsapp-connection-summary">
+                    <span className="whatsapp-ready not-ready">
+                      Not connected
+                    </span>
+                    <p className="muted">
+                      Customers will see the name registered to the connected
+                      WhatsApp Business number. Connect this shop’s own number
+                      so its invoices use its brand.
+                    </p>
+                    {(!whatsAppConnection?.embedded_signup_ready ||
+                      !process.env.NEXT_PUBLIC_META_APP_ID ||
+                      !process.env.NEXT_PUBLIC_META_CONFIG_ID) && (
+                      <div className="whatsapp-note">
+                        <strong>
+                          Meta setup is required before connecting.
+                        </strong>
+                        <p>
+                          Configure API environment values:{" "}
+                          {[
+                            ...(whatsAppConnection?.signup_missing || []),
+                            ...(!process.env.NEXT_PUBLIC_META_APP_ID
+                              ? ["NEXT_PUBLIC_META_APP_ID"]
+                              : []),
+                            ...(!process.env.NEXT_PUBLIC_META_CONFIG_ID
+                              ? ["NEXT_PUBLIC_META_CONFIG_ID"]
+                              : []),
+                          ].join(", ") || "check Meta app configuration"}
+                          .
+                        </p>
+                      </div>
+                    )}
+                    <button
+                      className="primary"
+                      disabled={
+                        busy ||
+                        !whatsAppConnection?.embedded_signup_ready ||
+                        !process.env.NEXT_PUBLIC_META_APP_ID ||
+                        !process.env.NEXT_PUBLIC_META_CONFIG_ID
+                      }
+                      onClick={connectShopWhatsApp}
+                    >
+                      Connect WhatsApp Business →
+                    </button>
+                  </div>
+                )}
+              </section>
+              <section className="panel insight">
+                <div className="panel-heading">
+                  <h2>How shop branding works</h2>
+                </div>
+                <div className="steps">
+                  <div>
+                    <span>1</span>
+                    <div>
+                      <strong>Connect the shop’s Meta account</strong>
+                      <p>
+                        The business owner completes Meta Embedded Signup in
+                        this workspace.
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <span>2</span>
+                    <div>
+                      <strong>Meta approves its sender name</strong>
+                      <p>
+                        The connected number’s approved WhatsApp Business
+                        display name is what customers see.
+                      </p>
+                    </div>
+                  </div>
+                  <div>
+                    <span>3</span>
+                    <div>
+                      <strong>Send billing messages</strong>
+                      <p>
+                        Invoice, reminder and receipt messages are routed
+                        through this company’s connected number.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <p className="whatsapp-note">
+                  Access tokens are encrypted by the API. Never paste a Meta
+                  token into a customer profile or share it in chat.
+                </p>
+              </section>
+            </div>
+          )}
         </main>
       </div>
       {selected && (
@@ -2853,10 +3151,9 @@ export default function Home() {
                 </p>
               )}
               <p className="whatsapp-note">
-                This setup currently sends from Velrona’s connected WhatsApp
-                Business number. To show each shop’s name, Velrona must onboard
-                that shop’s own WhatsApp Business number through Meta; Meta must
-                approve the number’s display name.
+                {whatsAppConnection?.connected
+                  ? `Messages use this company’s connected WhatsApp Business number (${whatsAppConnection.display_phone_number}). Its sender name is ${whatsAppConnection.display_name}, based on Meta’s approval.`
+                  : "This workspace is not connected to its own WhatsApp Business number. If a shared Velrona sender is configured, messages use its Meta-approved display name. Connect a shop number in WhatsApp setup to use the shop’s sender."}
               </p>
               {(!selected.customer_phone_e164 ||
                 !selected.customer_whatsapp_opt_in_at) && (
@@ -3185,6 +3482,12 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <path d="M4 20V5M4 20h17" />
         <path d="m7 15 4-4 3 2 5-6" />
+      </>
+    ),
+    whatsapp: (
+      <>
+        <path d="M20 11.5a8.5 8.5 0 0 1-12.7 7.4L3 20l1.1-4A8.5 8.5 0 1 1 20 11.5Z" />
+        <path d="M8 8.5c.5 2.5 2 4 4.5 5" />
       </>
     ),
   };
