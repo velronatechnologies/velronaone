@@ -264,6 +264,190 @@ function dateAfterDays(days: number) {
   return date.toISOString().slice(0, 10);
 }
 
+function ProductLanding({
+  onCreateWorkspace,
+  onSignIn,
+}: {
+  onCreateWorkspace: () => void;
+  onSignIn: () => void;
+}) {
+  return (
+    <main className="product-landing">
+      <header className="product-header">
+        <a className="product-brand" href="#top" aria-label="Velrona One home">
+          <span className="product-brand-mark">
+            <img src="/velrona-mark.png" alt="" />
+          </span>
+          <span className="product-brand-name">
+            <strong>Velrona One</strong>
+            <small>Billing ERP</small>
+          </span>
+        </a>
+        <nav className="product-nav" aria-label="Product navigation">
+          <a href="#features">Features</a>
+          <a href="#billing">Billing &amp; GST</a>
+          <a href="#workflow">How it works</a>
+        </nav>
+        <div className="product-header-actions">
+          <button className="product-signin" onClick={onSignIn}>
+            Sign in
+          </button>
+          <button className="product-button product-button-dark" onClick={onCreateWorkspace}>
+            Start free trial <span aria-hidden="true">→</span>
+          </button>
+        </div>
+      </header>
+
+      <section className="product-hero" id="top">
+        <div className="product-hero-copy">
+          <p className="product-eyebrow"><span /> BILLING, MADE CLEAR</p>
+          <h1>Stay on top of every invoice, payment and customer.</h1>
+          <p className="product-hero-description">
+            Velrona One brings day-to-day billing into one calm workspace—from
+            GST-ready invoices and payment tracking to customer records and
+            useful reports.
+          </p>
+          <div className="product-hero-actions">
+            <button className="product-button product-button-dark" onClick={onCreateWorkspace}>
+              Create your workspace <span aria-hidden="true">→</span>
+            </button>
+            <a className="product-text-link" href="#features">
+              Explore features <span aria-hidden="true">↓</span>
+            </a>
+          </div>
+          <p className="product-trial-note">Start with a 30-day trial. No card required.</p>
+        </div>
+
+        <div className="product-preview-wrap" aria-label="Illustrative Velrona One billing dashboard">
+          <div className="product-preview-glow" />
+          <div className="product-preview-window">
+            <div className="product-preview-sidebar">
+              <div className="product-preview-logo"><img src="/velrona-mark.png" alt="" /><span>Velrona One</span></div>
+              <span className="product-preview-nav-active"><i /> Overview</span>
+              <span><i /> Invoices</span>
+              <span><i /> Customers</span>
+              <span><i /> GST reports</span>
+              <div className="product-preview-sidebar-foot">Billing workspace</div>
+            </div>
+            <div className="product-preview-content">
+              <div className="product-preview-topline">
+                <span>Workspace overview</span>
+                <span className="product-preview-date">Sample workspace</span>
+              </div>
+              <div className="product-preview-welcome">
+                <div><small>YOUR BILLING AT A GLANCE</small><strong>Good morning</strong></div>
+                <span className="product-preview-avatar">V</span>
+              </div>
+              <div className="product-preview-stats">
+                <div><small>Outstanding</small><strong>₹ 48,500</strong><em>Open invoice balance</em></div>
+                <div><small>Issued invoices</small><strong>18</strong><em>In this period</em></div>
+                <div><small>Payments received</small><strong>₹ 1.2L</strong><em>Recorded this month</em></div>
+              </div>
+              <div className="product-preview-lower">
+                <div className="product-preview-chart-card">
+                  <div className="product-preview-card-title"><strong>Billing activity</strong><span>Last 6 months</span></div>
+                  <div className="product-preview-chart" aria-hidden="true">
+                    {[34, 52, 43, 69, 57, 78, 63, 89, 71, 95, 76, 100].map((height, index) => (
+                      <i key={index} style={{ height: `${height}%` }} />
+                    ))}
+                  </div>
+                  <div className="product-preview-chart-labels"><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span><span>Dec</span></div>
+                </div>
+                <div className="product-preview-invoices">
+                  <div className="product-preview-card-title"><strong>Recent invoices</strong><span>View all →</span></div>
+                  <div><span><b>INV-024</b><small>Meera Studio</small></span><strong>₹ 24,780</strong><em>Issued</em></div>
+                  <div><span><b>INV-023</b><small>Northline Works</small></span><strong>₹ 18,000</strong><em className="paid">Paid</em></div>
+                  <div><span><b>INV-022</b><small>Greenfield Co.</small></span><strong>₹ 9,500</strong><em>Due soon</em></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div className="product-preview-caption"><span className="product-online-dot" /> A clearer view of your billing day</div>
+        </div>
+      </section>
+
+      <section className="product-trust-strip" aria-label="Velrona One capabilities">
+        <span>BUILT FOR EVERYDAY BILLING</span>
+        <div><i>✓</i> GST-ready invoices</div>
+        <div><i>✓</i> Payment tracking</div>
+        <div><i>✓</i> Customer records</div>
+        <div><i>✓</i> GST reports</div>
+      </section>
+
+      <section className="product-section" id="features">
+        <div className="product-section-heading">
+          <p className="product-eyebrow">ONE WORKSPACE, THE WHOLE BILLING CYCLE</p>
+          <h2>From first invoice to month-end, keep the details together.</h2>
+          <p>Less switching between sheets and screens. More clarity on what’s issued, what’s paid and what needs attention.</p>
+        </div>
+        <div className="product-feature-grid">
+          <article className="product-feature-card product-feature-invoice" id="billing">
+            <span className="product-feature-icon">↗</span>
+            <p className="product-eyebrow">INVOICING</p>
+            <h3>Make every invoice easier to follow.</h3>
+            <p>Create, issue and track invoices with customer details, line items, due dates, tax breakdowns and payment status in one place.</p>
+            <div className="product-invoice-mini">
+              <div><span>INVOICE</span><strong>INV-024</strong><em>ISSUED</em></div>
+              <div><small>BILL TO</small><b>Meera Studio</b></div>
+              <div className="product-invoice-total"><small>Balance due</small><strong>₹ 24,780.00</strong></div>
+            </div>
+          </article>
+          <article className="product-feature-card product-feature-gst">
+            <span className="product-feature-icon">▤</span>
+            <p className="product-eyebrow">GST &amp; REPORTING</p>
+            <h3>See the tax detail behind the total.</h3>
+            <p>Capture GSTIN and billing addresses, set tax rates on invoices, and review sales totals in a date-filtered GST report.</p>
+            <div className="product-tax-mini"><span>Taxable value <b>₹ 21,000.00</b></span><span>CGST <b>₹ 1,890.00</b></span><span>SGST <b>₹ 1,890.00</b></span><strong>Total <b>₹ 24,780.00</b></strong></div>
+          </article>
+          <article className="product-feature-card">
+            <span className="product-feature-icon">◎</span>
+            <p className="product-eyebrow">CUSTOMERS</p>
+            <h3>Keep customer billing details close.</h3>
+            <p>Maintain customer contacts and tax details, then bring them into new invoices without re-entering the basics.</p>
+            <div className="product-customer-mini"><span>MS</span><div><strong>Meera Studio</strong><small>GSTIN on file · Billing contact saved</small></div><b>Active</b></div>
+          </article>
+          <article className="product-feature-card">
+            <span className="product-feature-icon">↻</span>
+            <p className="product-eyebrow">PAYMENTS &amp; RECURRING</p>
+            <h3>Know what’s been collected.</h3>
+            <p>Record partial or full payments, manage recurring invoice schedules and follow up on open balances.</p>
+            <div className="product-payment-mini"><div><span>Collected</span><b>₹ 1,20,000</b></div><div className="product-payment-progress"><i /></div><small>Payments recorded against invoices</small></div>
+          </article>
+        </div>
+      </section>
+
+      <section className="product-workflow" id="workflow">
+        <div className="product-workflow-heading">
+          <p className="product-eyebrow">A SIMPLE WAY TO GET STARTED</p>
+          <h2>Set up once. Get on with billing.</h2>
+          <p>Bring your company details into your workspace, then manage your billing in a consistent flow.</p>
+        </div>
+        <div className="product-steps">
+          <article><span>01</span><div><h3>Add your company profile</h3><p>Enter your legal name, GST details and registered business address for your invoice profile.</p></div></article>
+          <article><span>02</span><div><h3>Set up customers and invoices</h3><p>Save customer details, create an invoice and choose the tax treatment that fits the transaction.</p></div></article>
+          <article><span>03</span><div><h3>Track payments and reports</h3><p>Record what comes in, keep open balances visible and review your billing activity.</p></div></article>
+        </div>
+      </section>
+
+      <section className="product-cta">
+        <div><p className="product-eyebrow">YOUR BILLING, IN BETTER ORDER</p><h2>Bring your billing work into one clear view.</h2><p>Set up a Velrona One workspace and see how it fits your day-to-day billing.</p></div>
+        <div className="product-cta-actions"><button className="product-button product-button-light" onClick={onCreateWorkspace}>Create your workspace <span aria-hidden="true">→</span></button><button className="product-cta-signin" onClick={onSignIn}>Already have a workspace? Sign in</button></div>
+        <span className="product-cta-orbit product-cta-orbit-one" /><span className="product-cta-orbit product-cta-orbit-two" />
+      </section>
+
+      <footer className="product-footer">
+        <a className="product-brand" href="https://www.velrona.com/">
+          <span className="product-brand-mark"><img src="/velrona-mark.png" alt="" /></span>
+          <span className="product-brand-name"><strong>Velrona One</strong><small>Billing ERP</small></span>
+        </a>
+        <p>Billing and invoicing from Velrona Technologies Private Limited.</p>
+        <div><a href="https://www.velrona.com/">Velrona.com</a><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="mailto:support@velrona.com">Contact</a></div>
+        <small>© {new Date().getFullYear()} Velrona Technologies Private Limited</small>
+      </footer>
+    </main>
+  );
+}
+
 export default function Home() {
   const [token, setToken] = useState("");
   const [ready, setReady] = useState(false);
@@ -295,6 +479,7 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [showAuth, setShowAuth] = useState(false);
   const [invoiceLineCount, setInvoiceLineCount] = useState(1);
   const [showInlineCustomer, setShowInlineCustomer] = useState(false);
   const [globalQuery, setGlobalQuery] = useState("");
@@ -958,8 +1143,33 @@ export default function Home() {
 
   if (!ready) return <main className="loading">Loading Velrona One…</main>;
   if (!token)
+    if (!showAuth)
+      return (
+        <ProductLanding
+          onCreateWorkspace={() => {
+            setAuthMode("register");
+            setMessage("");
+            setShowAuth(true);
+          }}
+          onSignIn={() => {
+            setAuthMode("login");
+            setMessage("");
+            setShowAuth(true);
+          }}
+        />
+      );
+  if (!token)
     return (
       <main className="auth-page">
+        <button
+          className="auth-return"
+          onClick={() => {
+            setShowAuth(false);
+            setMessage("");
+          }}
+        >
+          ← Back to Velrona One overview
+        </button>
         <div className="auth-brand">
           <div className="brand-mark">
             <img src="/velrona-mark.png" alt="Velrona" />
