@@ -4097,3 +4097,32 @@ tbody tr:hover {
   }
 }
 
+.product-logo-image,
+.auth-logo-image,
+.sidebar-logo-image {
+  border: 0;
+  display: block;
+  height: auto;
+  object-fit: contain;
+}
+.product-logo-image {
+  width: 100px;
+}
+.auth-logo-image {
+  width: 110px;
+}
+.sidebar-logo-image {
+  width: 90px;
+}
+.sidebar-brand {
+  padding: 8px 14px 10px;
+}
+@media (max-width: 760px) {
+  .product-logo-image {
+    width: 92px;
+  }
+  .auth-logo-image {
+    width: 100px;
+  }
+}
+

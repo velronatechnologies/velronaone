@@ -275,8 +275,7 @@ function ProductLanding({
     <main className="product-landing">
       <header className="product-header">
         <a className="product-brand" href="#top" aria-label="Velrona One home">
-          <span className="product-brand-mark"><img src="/velrona-mark.png" alt="" /></span>
-          <span className="product-brand-name"><strong>Velrona One</strong><small>Billing ERP</small></span>
+          <img className="product-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </a>
         <nav className="product-nav" aria-label="Product navigation">
           <a href="#features">Features</a>
@@ -432,8 +431,7 @@ function ProductLanding({
 
       <footer className="product-footer">
         <a className="product-brand" href="https://www.velrona.com/">
-          <span className="product-brand-mark"><img src="/velrona-mark.png" alt="" /></span>
-          <span className="product-brand-name"><strong>Velrona One</strong><small>Billing ERP</small></span>
+          <img className="product-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </a>
         <p>Billing and invoicing from Velrona Technologies Private Limited.</p>
         <div><a href="https://www.velrona.com/">Velrona.com</a><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="mailto:support@velrona.com">Contact</a></div>
@@ -1166,9 +1164,7 @@ export default function Home() {
           ← Back to Velrona One overview
         </button>
         <div className="auth-brand">
-          <div className="brand-mark">
-            <img src="/velrona-mark.png" alt="Velrona" />
-          </div>
+          <img className="auth-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
           <p className="eyebrow">VELRONA GROUP</p>
           <h1>
             One place to run
@@ -1490,10 +1486,7 @@ export default function Home() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <div className="brand-mark small">
-            <img src="/velrona-mark.png" alt="Velrona" />
-          </div>
-          <div>Velrona <strong>One</strong><span>BILLING ERP WORKSPACE</span></div>
+          <img className="sidebar-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </div>
         <div className="organization-switcher">
           <span className="organization-avatar">
