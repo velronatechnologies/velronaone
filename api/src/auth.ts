@@ -59,16 +59,45 @@ export class AuthGuard implements CanActivate {
 @Controller('auth')
 export class AuthController {
   @Post('register')
-  async register(@Body() body: { organizationName?: string; email?: string; password?: string }) {
+  async register(@Body() body: {
+    organizationName?: string; tradeName?: string; gstin?: string; pan?: string;
+    billingEmail?: string; phoneE164?: string; addressLine1?: string; addressLine2?: string;
+    city?: string; state?: string; postalCode?: string; countryCode?: string;
+    gstNotRegistered?: boolean; email?: string; password?: string;
+  }) {
     const name = body.organizationName?.trim();
     const email = body.email?.trim().toLowerCase();
-    if (!name || name.length > 160 || !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !body.password || body.password.length < 12) {
-      throw new BadRequestException('Organization name, valid email and password of at least 12 characters are required');
+    const countryCode = (body.countryCode || 'IN').trim().toUpperCase();
+    const gstin = body.gstin?.trim().toUpperCase() || null;
+    const pan = body.pan?.trim().toUpperCase() || null;
+    const billingEmail = body.billingEmail?.trim().toLowerCase() || email;
+    const phone = body.phoneE164?.trim() || null;
+    const addressLine1 = body.addressLine1?.trim();
+    const city = body.city?.trim();
+    const state = body.state?.trim();
+    const postalCode = body.postalCode?.trim();
+    const gstinPattern = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+    const panPattern = /^[A-Z]{5}[0-9]{4}[A-Z]$/;
+    if (!name || name.length > 160 || (body.tradeName && body.tradeName.trim().length > 160) ||
+      !email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !body.password || body.password.length < 12 ||
+      !/^[A-Z]{2}$/.test(countryCode) || !addressLine1 || addressLine1.length > 200 ||
+      (body.addressLine2 && body.addressLine2.trim().length > 200) || !city || city.length > 100 ||
+      !state || state.length > 100 || !postalCode || postalCode.length > 20 ||
+      (billingEmail && (billingEmail.length > 254 || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(billingEmail))) ||
+      (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) ||
+      (gstin && (gstin.length > 30 || (countryCode === 'IN' && !gstinPattern.test(gstin)))) ||
+      (countryCode === 'IN' && !body.gstNotRegistered && !gstin) ||
+      (pan && !panPattern.test(pan)) ||
+      (gstin && pan && countryCode === 'IN' && gstin.slice(2, 12) !== pan)) {
+      throw new BadRequestException('Enter valid company, tax, billing address, and account details. Indian GST registered businesses must provide a valid GSTIN.');
     }
     const passwordHash = await hashPassword(body.password);
     try {
       const ids = await transaction(async client => {
-        const org = await client.query<{ id: string }>('INSERT INTO core.organizations(name) VALUES($1) RETURNING id', [name]);
+        const org = await client.query<{ id: string }>(`INSERT INTO core.organizations
+          (name,trade_name,gstin,pan,billing_email,phone_e164,address_line1,address_line2,city,state,postal_code,country_code)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`,
+          [name, body.tradeName?.trim() || null, gstin, pan, billingEmail, phone, addressLine1, body.addressLine2?.trim() || null, city, state, postalCode, countryCode]);
         const user = await client.query<{ id: string }>('INSERT INTO core.users(email, password_hash) VALUES($1,$2) RETURNING id', [email, passwordHash]);
         await client.query("INSERT INTO core.memberships(organization_id,user_id,role) VALUES($1,$2,'owner')", [org.rows[0].id, user.rows[0].id]);
         await client.query("INSERT INTO core.licenses(organization_id,status,expires_at) VALUES($1,'trial',now() + interval '30 days')", [org.rows[0].id]);
@@ -95,4 +124,13 @@ export class AuthController {
   @Get('me')
   @UseGuards(AuthGuard)
   async me(@Req() req: AuthedRequest) { return req.principal; }
+
+  @Get('organization')
+  @UseGuards(AuthGuard)
+  async organization(@Req() req: AuthedRequest) {
+    const result = await query(`SELECT name,trade_name,gstin,pan,billing_email,phone_e164,
+      address_line1,address_line2,city,state,postal_code,country_code
+      FROM core.organizations WHERE id=$1`, [req.principal.organizationId]);
+    return result.rows[0];
+  }
 }

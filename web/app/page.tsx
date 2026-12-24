@@ -11,6 +11,20 @@ type Party = {
   whatsapp_opt_in_at?: string | null;
 };
 type Account = { id: string; code: string; name: string; type: string };
+type OrganizationProfile = {
+  name: string;
+  trade_name: string | null;
+  gstin: string | null;
+  pan: string | null;
+  billing_email: string | null;
+  phone_e164: string | null;
+  address_line1: string | null;
+  address_line2: string | null;
+  city: string | null;
+  state: string | null;
+  postal_code: string | null;
+  country_code: string;
+};
 type Invoice = {
   id: string;
   number: string;
@@ -92,6 +106,9 @@ export default function Home() {
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [organization, setOrganization] = useState<OrganizationProfile | null>(
+    null,
+  );
   const [parties, setParties] = useState<Party[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [selected, setSelected] = useState<Detail | null>(null);
@@ -101,6 +118,8 @@ export default function Home() {
   const [authMode, setAuthMode] = useState<"login" | "register">("register");
   const [invoiceLineCount, setInvoiceLineCount] = useState(1);
   const [globalQuery, setGlobalQuery] = useState("");
+  const [registrationCountry, setRegistrationCountry] = useState("IN");
+  const [gstNotRegistered, setGstNotRegistered] = useState(false);
 
   useEffect(() => {
     setToken(localStorage.getItem("velrona_token") || "");
@@ -137,14 +156,21 @@ export default function Home() {
 
   const refresh = useCallback(async () => {
     if (!token) return;
-    const [nextAccounts, nextParties, nextInvoices, whatsAppStatus] =
-      await Promise.all([
-        api<Account[]>("/finance/accounts"),
-        api<Party[]>("/parties"),
-        api<Invoice[]>("/finance/invoices"),
-        api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
-      ]);
+    const [
+      nextOrganization,
+      nextAccounts,
+      nextParties,
+      nextInvoices,
+      whatsAppStatus,
+    ] = await Promise.all([
+      api<OrganizationProfile>("/auth/organization"),
+      api<Account[]>("/finance/accounts"),
+      api<Party[]>("/parties"),
+      api<Invoice[]>("/finance/invoices"),
+      api<{ ready: boolean; missing: string[] }>("/finance/whatsapp/status"),
+    ]);
     setAccounts(nextAccounts);
+    setOrganization(nextOrganization);
     setParties(nextParties);
     setInvoices(nextInvoices);
     setWhatsAppMissing(whatsAppStatus.missing);
@@ -184,7 +210,21 @@ export default function Home() {
         "POST",
         {
           ...(authMode === "register"
-            ? { organizationName: field(data, "organizationName") }
+            ? {
+                organizationName: field(data, "organizationName"),
+                tradeName: field(data, "tradeName"),
+                gstin: field(data, "gstin").toUpperCase(),
+                pan: field(data, "pan").toUpperCase(),
+                gstNotRegistered: data.get("gstNotRegistered") === "on",
+                billingEmail: field(data, "billingEmail"),
+                phoneE164: field(data, "phoneE164"),
+                addressLine1: field(data, "addressLine1"),
+                addressLine2: field(data, "addressLine2"),
+                city: field(data, "city"),
+                state: field(data, "state"),
+                postalCode: field(data, "postalCode"),
+                countryCode: field(data, "countryCode"),
+              }
             : {}),
           email: field(data, "email"),
           password: field(data, "password"),
@@ -352,23 +392,142 @@ export default function Home() {
           <div className="brand-mobile">Velrona One</div>
           <p className="eyebrow">GET STARTED</p>
           <h2>
-            {authMode === "register" ? "Create your workspace" : "Welcome back"}
+            {authMode === "register"
+              ? "Set up your billing workspace"
+              : "Welcome back"}
           </h2>
           <p className="muted">
             {authMode === "register"
-              ? "Start your 30 day trial and set up your billing workspace."
+              ? "Start your 30 day trial. Add your registered business details for invoices."
               : "Sign in to continue managing your business."}
           </p>
           <form onSubmit={authenticate}>
             {authMode === "register" && (
-              <label>
-                Organization name
-                <input
-                  name="organizationName"
-                  placeholder="Your business name"
-                  required
-                />
-              </label>
+              <section className="company-setup-fields">
+                <div className="setup-section-heading">
+                  <strong>Company billing profile</strong>
+                  <span>These details appear on invoices you issue.</span>
+                </div>
+                <label className="setup-full">
+                  Legal company name
+                  <input
+                    name="organizationName"
+                    placeholder="As registered on tax documents"
+                    maxLength={160}
+                    required
+                  />
+                </label>
+                <label className="setup-full">
+                  Trading name <span className="field-optional">Optional</span>
+                  <input
+                    name="tradeName"
+                    placeholder="If different from the legal name"
+                    maxLength={160}
+                  />
+                </label>
+                <label>
+                  GSTIN / tax registration number
+                  <input
+                    name="gstin"
+                    placeholder={
+                      registrationCountry === "IN"
+                        ? "15 character GSTIN"
+                        : "Tax registration number"
+                    }
+                    maxLength={30}
+                    required={registrationCountry === "IN" && !gstNotRegistered}
+                    autoCapitalize="characters"
+                  />
+                </label>
+                <label>
+                  PAN <span className="field-optional">Optional</span>
+                  <input
+                    name="pan"
+                    placeholder="10 character PAN"
+                    maxLength={10}
+                    autoCapitalize="characters"
+                  />
+                </label>
+                {registrationCountry === "IN" && (
+                  <label className="setup-consent setup-full">
+                    <input
+                      name="gstNotRegistered"
+                      type="checkbox"
+                      checked={gstNotRegistered}
+                      onChange={(event) =>
+                        setGstNotRegistered(event.target.checked)
+                      }
+                    />
+                    <span>My business is not registered for GST</span>
+                  </label>
+                )}
+                <label className="setup-full">
+                  Registered business address
+                  <input
+                    name="addressLine1"
+                    placeholder="Building, street, and area"
+                    maxLength={200}
+                    required
+                  />
+                </label>
+                <label className="setup-full">
+                  Address line 2{" "}
+                  <span className="field-optional">Optional</span>
+                  <input
+                    name="addressLine2"
+                    placeholder="Suite, floor, or landmark"
+                    maxLength={200}
+                  />
+                </label>
+                <label>
+                  City
+                  <input name="city" maxLength={100} required />
+                </label>
+                <label>
+                  State / region
+                  <input name="state" maxLength={100} required />
+                </label>
+                <label>
+                  Postal code
+                  <input name="postalCode" maxLength={20} required />
+                </label>
+                <label>
+                  Country
+                  <select
+                    name="countryCode"
+                    value={registrationCountry}
+                    onChange={(event) =>
+                      setRegistrationCountry(event.target.value)
+                    }
+                  >
+                    <option value="IN">India</option>
+                    <option value="US">United States</option>
+                    <option value="GB">United Kingdom</option>
+                    <option value="AE">United Arab Emirates</option>
+                    <option value="SG">Singapore</option>
+                    <option value="AU">Australia</option>
+                  </select>
+                </label>
+                <label>
+                  Business phone{" "}
+                  <span className="field-optional">Optional</span>
+                  <input
+                    name="phoneE164"
+                    type="tel"
+                    placeholder="+919876543210"
+                    pattern="\+[1-9][0-9]{7,14}"
+                  />
+                </label>
+                <label>
+                  Billing email{" "}
+                  <span className="field-optional">Defaults to work email</span>
+                  <input
+                    name="billingEmail"
+                    type="email"
+                    placeholder="accounts@company.com"
+                  />
+                </label>
+              </section>
             )}
             <label>
               Work email
@@ -507,7 +666,7 @@ export default function Home() {
           </div>
           <div>
             Velrona <strong>One</strong>
-            <span>ERP WORKSPACE</span>
+            <span>BILLING ERP WORKSPACE</span>
           </div>
         </div>
         <div className="nav-caption">WORKSPACE</div>
@@ -1164,8 +1323,41 @@ export default function Home() {
               <span className={`badge ${selected.status}`}>
                 {selected.status}
               </span>
+              <span>
+                Issued{" "}
+                {invoiceDueLabel(selected.issued_at || selected.created_at)}
+              </span>
               <span>Due {invoiceDueLabel(selected.due_at)}</span>
               <span>{selected.currency}</span>
+            </div>
+            <div className="invoice-issuer-block">
+              <span className="invoice-customer-label">FROM</span>
+              <strong>
+                {organization?.trade_name ||
+                  organization?.name ||
+                  "Your company"}
+              </strong>
+              {organization?.trade_name && <span>{organization.name}</span>}
+              {organization?.gstin && <span>GSTIN: {organization.gstin}</span>}
+              {organization?.pan && <span>PAN: {organization.pan}</span>}
+              <span>
+                {[
+                  organization?.address_line1,
+                  organization?.address_line2,
+                  organization?.city,
+                  organization?.state,
+                  organization?.postal_code,
+                  organization?.country_code,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}
+              </span>
+              {organization?.billing_email && (
+                <span>{organization.billing_email}</span>
+              )}
+              {organization?.phone_e164 && (
+                <span>{organization.phone_e164}</span>
+              )}
             </div>
             <div className="invoice-customer-block">
               <span className="invoice-customer-label">BILL TO</span>

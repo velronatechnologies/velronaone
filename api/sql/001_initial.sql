@@ -14,6 +14,17 @@ CREATE TABLE IF NOT EXISTS core.organizations (
   name text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS trade_name text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS gstin text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS pan text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS billing_email text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS phone_e164 text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS address_line1 text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS address_line2 text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS city text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS state text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS postal_code text;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS country_code char(2) NOT NULL DEFAULT 'IN';
 CREATE TABLE IF NOT EXISTS core.users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email text NOT NULL UNIQUE,

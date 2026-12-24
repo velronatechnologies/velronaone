@@ -1228,337 +1228,6 @@ h3 {
   white-space: nowrap;
 }
 
-/* Billing workspace dark dashboard theme */
-:root {
-  color-scheme: dark;
-  color: #f1f1f2;
-  background: #0b0b0c;
-}
-body {
-  background: #0b0b0c;
-  color: #f1f1f2;
-}
-.muted {
-  color: #85878b;
-}
-.eyebrow {
-  color: #b7b8bb;
-}
-.primary {
-  background: #e9e9ea;
-  color: #101012;
-  box-shadow: none;
-}
-.primary:hover {
-  background: #fff;
-}
-label {
-  color: #d6d6d8;
-}
-input,
-select {
-  background: #111113;
-  color: #f1f1f2;
-  border-color: #303033;
-}
-input::placeholder {
-  color: #696b70;
-}
-input:focus,
-select:focus {
-  border-color: #8a8b90;
-  box-shadow: 0 0 0 3px #ffffff12;
-}
-.notice.error {
-  background: #321d1d;
-  color: #efaaa2;
-}
-.notice.success {
-  background: #13251e;
-  color: #a6e5c5;
-}
-.auth-page {
-  background: #0a0a0b;
-}
-.auth-brand {
-  background: #111113;
-}
-.auth-card {
-  background: #0a0a0b;
-  color: #f1f1f2;
-}
-.auth-card .eyebrow {
-  color: #b7b8bb;
-}
-.auth-card .switch {
-  color: #929397;
-}
-.auth-card .switch button {
-  color: #f1f1f2;
-}
-.sidebar {
-  width: 240px;
-  background: #101011;
-  border-right: 1px solid #242426;
-}
-.sidebar-brand {
-  padding: 19px 18px 25px;
-}
-.sidebar-brand strong {
-  color: #f3f3f4;
-}
-.sidebar-brand span,
-.nav-caption {
-  color: #7f8185;
-}
-.sidebar nav {
-  gap: 4px;
-}
-.sidebar nav button {
-  height: 40px;
-  border-radius: 7px;
-  color: #a8a9ad;
-}
-.sidebar nav button.active {
-  background: #252527;
-  color: #f5f5f5;
-}
-.sidebar nav button:hover {
-  background: #1c1c1e;
-}
-.plan-card {
-  background: #151517;
-  border: 1px solid #29292c;
-  color: #e2e2e4;
-}
-.plan-card small {
-  color: #8a8b8f;
-}
-.signout {
-  color: #a8a9ad;
-}
-.topbar {
-  height: 66px;
-  background: #0b0b0c;
-  border-color: #222224;
-  padding: 0 32px;
-}
-.searchbar {
-  height: 38px;
-  background: #101012;
-  border-color: #29292c;
-  color: #898a8f;
-}
-.searchbar input {
-  color: #f1f1f2;
-}
-.status {
-  color: #9da29f;
-}
-.avatar {
-  background: #202023;
-  border-color: #0b0b0c;
-  outline-color: #343438;
-  color: #f1f1f2;
-}
-.content {
-  max-width: 1500px;
-  padding: 34px 32px 56px;
-}
-.page-heading {
-  margin-bottom: 25px;
-}
-.page-heading h1 {
-  color: #f4f4f5;
-}
-.date-chip {
-  background: #121214;
-  color: #b4b5b8;
-  border-color: #2c2c2f;
-}
-.stats-grid {
-  gap: 12px;
-  margin: 22px 0 24px;
-}
-.stat-card {
-  min-height: 132px;
-  padding: 17px 18px;
-  background: #111113;
-  border-color: #29292c;
-  border-radius: 11px;
-  box-shadow: none;
-}
-.stat-label {
-  color: #929397;
-}
-.stat-label span {
-  background: #222225;
-  color: #d8d8da;
-}
-.stat-card strong {
-  color: #f1f1f2;
-}
-.stat-card small {
-  color: #85878b;
-}
-.stat-rule {
-  background: #29292c;
-}
-.stat-rule i {
-  background: #777a80;
-}
-.dashboard-mid,
-.dashboard-bottom {
-  gap: 12px;
-}
-.dashboard-bottom {
-  margin-top: 12px;
-}
-.table-wrap,
-.panel {
-  background: #111113;
-  border-color: #29292c;
-  border-radius: 11px;
-  box-shadow: none;
-}
-.dashboard-mid .panel,
-.dashboard-bottom .panel {
-  padding: 17px;
-}
-.panel {
-  color: #f1f1f2;
-}
-.panel-heading h2,
-.section-heading h2 {
-  color: #f1f1f2;
-}
-.panel-heading .muted {
-  color: #898b90;
-}
-.text-button {
-  color: #dddde0;
-}
-th {
-  color: #85878b;
-  border-color: #29292c;
-}
-td {
-  color: #a2a3a7;
-  border-color: #252527;
-}
-td strong,
-.table-arrow {
-  color: #e4e4e6;
-}
-tbody tr:hover {
-  background: #171719;
-}
-.badge.draft {
-  background: #262629;
-  color: #b7b8bb;
-}
-.badge.issued {
-  background: #302718;
-  color: #e3bd79;
-}
-.badge.paid {
-  background: #14261e;
-  color: #76d5a6;
-}
-.pill {
-  background: #202023;
-  color: #c5c6c9;
-}
-.donut-legend p {
-  color: #c0c1c4;
-}
-.paid-dot {
-  background: #2dbb88;
-}
-.issued-dot {
-  background: #858991;
-}
-.draft-dot {
-  background: #35373b;
-}
-.empty {
-  color: #e2e2e4;
-}
-.empty p {
-  color: #85878b;
-}
-.modal-backdrop {
-  background: #000b;
-}
-.modal {
-  background: #111113;
-  border: 1px solid #303033;
-  color: #f1f1f2;
-}
-.modal h2,
-.modal h3 {
-  color: #f1f1f2;
-}
-.modal-meta,
-.detail-row {
-  color: #a3a4a8;
-}
-.total-line,
-.detail-row,
-.payment-form {
-  border-color: #2a2a2d;
-}
-.balance {
-  color: #f1f1f2;
-}
-.close {
-  background: #242427;
-  color: #dedee0;
-}
-.secondary-action {
-  background: #1c1c1f;
-  border-color: #343438;
-  color: #dfdfe1;
-}
-.whatsapp-card {
-  background: #151517;
-  border-color: #303033;
-}
-.whatsapp-history {
-  border-color: #303033;
-}
-.whatsapp-history-row {
-  color: #b5b6b9;
-}
-.whatsapp-ready.ready,
-.history-accepted {
-  color: #7fdbad;
-  background: #14261e;
-}
-.whatsapp-ready.not-ready,
-.history-failed {
-  color: #e3bd79;
-  background: #302718;
-}
-.whatsapp-note {
-  color: #d4b67f;
-}
-.mini-chart svg {
-  filter: brightness(0.8);
-}
-
-@media (max-width: 700px) {
-  .topbar {
-    padding: 0 15px;
-  }
-  .content {
-    padding: 25px 15px 40px;
-  }
-  .stats-grid {
-    gap: 9px;
-  }
-}
-
 .invoice-line-editor {
   padding: 15px;
   border: 1px solid #2c2c2f;
@@ -1904,5 +1573,517 @@ tbody tr:focus-visible {
   .badge {
     border: 1px solid #aaa;
     background: transparent !important;
+  }
+}
+
+/* Light billing workspace */
+:root {
+  color-scheme: light;
+  --canvas: #f6f8fb;
+  --surface: #ffffff;
+  --ink: #172033;
+  --muted-ink: #667085;
+  --line: #e4e7ec;
+  --accent: #2563eb;
+  color: var(--ink);
+  background: var(--canvas);
+}
+body {
+  background: var(--canvas);
+  color: var(--ink);
+}
+.auth-page {
+  background: var(--surface);
+}
+.auth-brand {
+  background: #f3f6fb;
+  color: var(--ink);
+}
+.auth-brand .eyebrow {
+  color: #667085;
+}
+.auth-brand h1 {
+  color: var(--ink);
+}
+.auth-brand em {
+  color: #667085;
+}
+.auth-brand > p:not(.eyebrow) {
+  color: #5b6473;
+}
+.auth-decoration span {
+  border-color: #d0d5dd;
+  color: #344054;
+}
+.auth-card {
+  background: #fff;
+  color: var(--ink);
+}
+.auth-card .eyebrow {
+  color: #667085;
+}
+.auth-card .switch {
+  color: #667085;
+}
+.auth-card .switch button {
+  color: var(--accent);
+}
+.primary {
+  background: #172033;
+  color: #fff;
+  box-shadow: 0 5px 14px #1720331a;
+}
+.primary:hover {
+  background: #26344c;
+}
+label {
+  color: #344054;
+}
+input,
+select {
+  background: #fff;
+  color: var(--ink);
+  border-color: #d0d5dd;
+}
+input::placeholder {
+  color: #98a2b3;
+}
+input:focus,
+select:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px #2563eb1a;
+}
+.sidebar {
+  width: 248px;
+  background: #fff;
+  color: var(--ink);
+  border-right: 1px solid var(--line);
+}
+.sidebar-brand strong {
+  color: var(--ink);
+}
+.sidebar-brand span,
+.nav-caption {
+  color: #667085;
+}
+.sidebar nav button {
+  color: #475467;
+}
+.sidebar nav button.active {
+  background: #eef2f7;
+  color: #172033;
+}
+.sidebar nav button:hover {
+  background: #f2f4f7;
+}
+.plan-card {
+  color: var(--ink);
+  background: #f8fafc;
+  border: 1px solid var(--line);
+}
+.plan-card small,
+.signout {
+  color: #667085;
+}
+.topbar {
+  height: 68px;
+  background: #fff;
+  border-color: var(--line);
+  padding: 0 34px;
+}
+.searchbar {
+  height: 40px;
+  background: #fff;
+  border-color: #d0d5dd;
+  color: #667085;
+}
+.searchbar input {
+  color: var(--ink);
+}
+.status {
+  color: #667085;
+}
+.avatar {
+  background: #eef2f7;
+  border-color: #fff;
+  outline-color: #d0d5dd;
+  color: #344054;
+}
+.content {
+  max-width: 1500px;
+  padding: 36px 34px 64px;
+}
+.page-heading h1,
+.stat-card strong,
+.panel-heading h2,
+.section-heading h2 {
+  color: var(--ink);
+}
+.page-heading .muted,
+.panel-heading .muted,
+.muted {
+  color: var(--muted-ink);
+}
+.eyebrow {
+  color: #667085;
+}
+.date-chip {
+  background: #fff;
+  color: #475467;
+  border-color: var(--line);
+}
+.stats-grid {
+  gap: 14px;
+  margin: 24px 0 28px;
+}
+.stat-card {
+  min-height: 138px;
+  padding: 19px;
+  background: #fff;
+  border-color: var(--line);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px #1018280a;
+}
+.stat-label {
+  color: #667085;
+}
+.stat-label span {
+  background: #f2f4f7;
+  color: #344054;
+}
+.stat-card small {
+  color: #667085;
+}
+.stat-rule {
+  background: #eaecf0;
+}
+.stat-rule i {
+  background: #7f8da3;
+}
+.panel,
+.table-wrap {
+  background: #fff;
+  border-color: var(--line);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px #1018280a;
+}
+.dashboard-mid .panel,
+.dashboard-bottom .panel {
+  padding: 19px;
+}
+.text-button {
+  color: #344054;
+}
+th {
+  color: #667085;
+  border-color: var(--line);
+}
+td {
+  color: #475467;
+  border-color: #eaecf0;
+}
+td strong,
+.table-arrow {
+  color: #172033;
+}
+tbody tr:hover {
+  background: #f8fafc;
+}
+.badge.draft {
+  background: #f2f4f7;
+  color: #667085;
+}
+.badge.issued {
+  background: #fffaeb;
+  color: #b54708;
+}
+.badge.paid {
+  background: #ecfdf3;
+  color: #027a48;
+}
+.badge.overdue {
+  background: #fef3f2;
+  color: #b42318;
+}
+.pill {
+  background: #eff4ff;
+  color: #3538cd;
+}
+.empty {
+  color: var(--ink);
+}
+.empty p {
+  color: var(--muted-ink);
+}
+.donut-legend p {
+  color: #475467;
+}
+.paid-dot {
+  background: #12b76a;
+}
+.issued-dot {
+  background: #667085;
+}
+.draft-dot {
+  background: #d0d5dd;
+}
+.modal-backdrop {
+  background: #10182866;
+}
+.modal {
+  background: #fff;
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+.modal h2,
+.modal h3 {
+  color: var(--ink);
+}
+.modal-meta,
+.detail-row {
+  color: #475467;
+}
+.total-line,
+.detail-row,
+.payment-form {
+  border-color: var(--line);
+}
+.balance {
+  color: var(--ink);
+}
+.close {
+  background: #f2f4f7;
+  color: #475467;
+}
+.secondary-action,
+.print-invoice,
+.add-line,
+.remove-line {
+  background: #fff;
+  border-color: #d0d5dd;
+  color: #344054;
+}
+.secondary-action:hover,
+.print-invoice:hover,
+.add-line:hover,
+.remove-line:hover {
+  background: #f8fafc;
+}
+.whatsapp-card,
+.invoice-line-editor {
+  background: #f8fafc;
+  border-color: var(--line);
+}
+.whatsapp-history {
+  border-color: var(--line);
+}
+.whatsapp-history-row {
+  color: #475467;
+}
+.whatsapp-ready.ready,
+.history-accepted {
+  color: #027a48;
+  background: #ecfdf3;
+}
+.whatsapp-ready.not-ready,
+.history-failed {
+  color: #b54708;
+  background: #fffaeb;
+}
+.whatsapp-note {
+  color: #854a0e;
+}
+.invoice-line-head {
+  color: var(--ink);
+}
+.invoice-line-head span {
+  color: var(--muted-ink);
+}
+.invoice-line-row {
+  border-color: var(--line);
+}
+.invoice-toolbar .invoice-search,
+.invoice-search,
+.invoice-search input,
+.invoice-status-filter select {
+  background: #fff;
+  border-color: #d0d5dd;
+  color: var(--ink);
+}
+.invoice-search input {
+  border: 0;
+}
+.invoice-result-count {
+  color: var(--muted-ink);
+}
+.search-results {
+  background: #fff;
+  border-color: var(--line);
+  box-shadow: 0 16px 34px #1018281a;
+}
+.search-results button {
+  color: var(--ink);
+  border-color: #eaecf0;
+}
+.search-results button:hover {
+  background: #f8fafc;
+}
+.search-results button span,
+.search-results button b,
+.search-results > p {
+  color: var(--muted-ink);
+}
+.invoice-volume-chart {
+  border-color: var(--line);
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent 37px,
+    #eaecf0 38px,
+    transparent 39px
+  );
+}
+.invoice-volume-day,
+.invoice-volume-day > span {
+  color: #475467;
+}
+.invoice-volume-track i {
+  background: linear-gradient(180deg, #98a2b3, #667085);
+}
+.volume-empty {
+  color: var(--muted-ink);
+}
+.invoice-customer-block {
+  color: #475467;
+}
+.invoice-customer-block strong {
+  color: var(--ink);
+}
+.invoice-customer-label {
+  color: #667085;
+}
+.auth-page {
+  grid-template-columns: minmax(320px, 0.78fr) minmax(620px, 1.22fr);
+  background: #fff;
+}
+.auth-brand {
+  background: #fff;
+}
+.auth-card {
+  width: min(700px, 90%);
+  padding: 36px 0;
+}
+.auth-card > .muted {
+  margin-bottom: 18px;
+}
+.company-setup-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #f8fafc;
+}
+.setup-section-heading {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 4px;
+}
+.setup-section-heading strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+.setup-section-heading span,
+.field-optional {
+  color: var(--muted-ink);
+  font-size: 11px;
+  font-weight: 400;
+}
+.setup-full {
+  grid-column: 1 / -1;
+}
+.setup-consent {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+.setup-consent input {
+  flex: 0 0 16px;
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.invoice-issuer-block {
+  display: grid;
+  gap: 4px;
+  margin: 18px 0 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #f8fafc;
+  color: #475467;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.invoice-issuer-block strong {
+  color: var(--ink);
+  font-size: 15px;
+}
+.invoice-issuer-block .invoice-customer-label {
+  margin-bottom: 2px;
+}
+.invoice-customer-block {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: #475467;
+}
+.invoice-customer-block strong {
+  color: var(--ink);
+}
+.print-invoice {
+  border-color: #d0d5dd;
+  background: #fff;
+  color: var(--ink);
+}
+.print-invoice:hover {
+  background: #f8fafc;
+}
+@media (max-width: 700px) {
+  .topbar {
+    padding: 0 15px;
+  }
+  .content {
+    padding: 24px 15px 40px;
+  }
+  .stats-grid {
+    gap: 9px;
+  }
+  .auth-page {
+    grid-template-columns: 1fr;
+  }
+  .auth-card {
+    min-height: 100vh;
+    display: block;
+    width: min(620px, 92%);
+    padding: 32px 0;
+  }
+  .auth-card h2 {
+    font-size: 28px;
+  }
+  .auth-card > .muted {
+    margin-bottom: 18px;
+  }
+  .company-setup-fields {
+    grid-template-columns: 1fr;
+    padding: 13px;
+    gap: 13px;
+  }
+  .setup-full {
+    grid-column: auto;
   }
 }

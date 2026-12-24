@@ -36,8 +36,12 @@ accept customer data as a production ERP until authentication is moved to
 secure HTTP-only cookies, a payment provider and subscription lifecycle are
 implemented, and the production security review is complete.
 
-The initial database migration is idempotent and can be run once from the API
+The initial database migration is idempotent and can be run from the API
 service environment with `npm run db:migrate` after `DATABASE_URL` is set.
+Run it before deploying this release: it adds the organization billing profile
+columns used by signup and invoice printing. Existing organizations keep their
+current records; add their billing details before issuing new invoices that
+need complete company identity information.
 Protect production data with Supabase backups and use a dedicated production
 database credential. Never commit `.env` files or include secrets in Vercel
 client-side environment variables.
