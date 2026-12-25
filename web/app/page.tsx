@@ -433,8 +433,7 @@ function ProductLanding({
         <a className="product-brand" href="https://www.velrona.com/">
           <img className="product-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </a>
-        <p>Billing and invoicing from Velrona Technologies Private Limited.</p>
-        <div><a href="https://www.velrona.com/">Velrona.com</a><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="mailto:support@velrona.com">Contact</a></div>
+        <div><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="/contact">Contact</a></div>
         <small>© {new Date().getFullYear()} Velrona Technologies Private Limited</small>
       </footer>
     </main>
@@ -1165,7 +1164,6 @@ export default function Home() {
         </button>
         <div className="auth-brand">
           <img className="auth-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
-          <p className="eyebrow">VELRONA GROUP</p>
           <h1>
             One place to run
             <br />
