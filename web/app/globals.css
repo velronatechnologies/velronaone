@@ -5129,7 +5129,9 @@ tbody tr:hover {
 @media print {
   body * { visibility: hidden !important; }
   .purchase-print-surface,
-  .purchase-print-surface * { visibility: visible !important; }
+  .purchase-print-surface *,
+  .receivables-print-surface,
+  .receivables-print-surface * { visibility: visible !important; }
   .purchase-print-surface {
     border: 0 !important;
     box-shadow: none !important;
@@ -5140,6 +5142,16 @@ tbody tr:hover {
     width: 100% !important;
   }
   .purchase-detail-actions { display: none !important; }
+  .receivables-print-surface {
+    border: 0 !important;
+    box-shadow: none !important;
+    inset: 0;
+    margin: 0 !important;
+    max-width: none !important;
+    position: absolute !important;
+    width: 100% !important;
+  }
+  .receivables-print-surface .print-actions { display: none !important; }
 }
 @media (max-width: 600px) {
   .contact-header {

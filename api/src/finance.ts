@@ -162,6 +162,8 @@ export class FinanceController {
       postalCode?: string;
       countryCode?: string;
       openingBalanceMinor?: number;
+      creditDays?: number;
+      creditLimitMinor?: number;
     },
   ) {
     const email = body.email?.trim() || null;
@@ -178,14 +180,16 @@ export class FinanceController {
         typeof body.whatsappOptIn !== "boolean") ||
       (gstin !== null && !/^[0-9A-Z]{15}$/.test(gstin)) ||
       (body.countryCode !== undefined && !/^[A-Z]{2}$/.test(body.countryCode)) ||
-      (body.openingBalanceMinor !== undefined && !money(body.openingBalanceMinor))
+      (body.openingBalanceMinor !== undefined && !money(body.openingBalanceMinor)) ||
+      (body.creditDays !== undefined && (!Number.isInteger(body.creditDays) || body.creditDays < 0 || body.creditDays > 365)) ||
+      (body.creditLimitMinor !== undefined && !money(body.creditLimitMinor))
     ) {
       throw new BadRequestException(
         "Enter a valid kind, name, email, E.164 phone number, and WhatsApp consent",
       );
     }
     const result = await query(
-      "INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor",
+      "INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor,credit_days,credit_limit_minor) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor,credit_days,credit_limit_minor",
       [
         req.principal.organizationId,
         body.kind,
@@ -201,6 +205,8 @@ export class FinanceController {
         body.postalCode?.trim() || null,
         body.countryCode || "IN",
         body.openingBalanceMinor ?? 0,
+        body.creditDays ?? 0,
+        body.creditLimitMinor ?? 0,
       ],
     );
     return result.rows[0];
@@ -210,7 +216,7 @@ export class FinanceController {
   async parties(@Req() req: AuthedRequest) {
     return (
       await query(
-        "SELECT id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor FROM core.parties WHERE organization_id=$1 ORDER BY name",
+        "SELECT p.id,p.kind,p.name,p.email,p.phone_e164,p.whatsapp_opt_in_at,p.gstin,p.address_line1,p.address_line2,p.city,p.state,p.postal_code,p.country_code,p.opening_balance_minor,p.credit_days,p.credit_limit_minor,COALESCE(b.billed,0)::text AS total_billed_minor,COALESCE(b.received,0)::text AS total_received_minor,(COALESCE(b.pending,0)+COALESCE(p.opening_balance_minor,0))::text AS outstanding_minor FROM core.parties p LEFT JOIN LATERAL(SELECT SUM(i.total_minor)::bigint billed,SUM(i.paid_minor)::bigint received,SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE((SELECT SUM(cn.total_minor) FROM finance.credit_notes cn WHERE cn.organization_id=i.organization_id AND cn.invoice_id=i.id),0),0))::bigint pending FROM finance.invoices i WHERE i.organization_id=p.organization_id AND i.customer_id=p.id AND i.status IN('issued','paid')) b ON true WHERE p.organization_id=$1 ORDER BY p.name",
         [req.principal.organizationId],
       )
     ).rows;
@@ -288,7 +294,7 @@ export class FinanceController {
       !uuid(body.customerId) ||
       !validText(body.number, 40) ||
       !/^[A-Z]{3}$/.test(body.currency || "") ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(body.dueAt || "") ||
+      (body.dueAt !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(body.dueAt)) ||
       (body.billingPeriod !== undefined &&
         !/^\d{4}-(0[1-9]|1[0-2])$/.test(body.billingPeriod)) ||
       (body.sacCode !== undefined &&
@@ -332,12 +338,32 @@ export class FinanceController {
     const org = req.principal.organizationId;
     try {
       return await transaction(async (client) => {
+        const control = await client.query<{credit_days:number;credit_limit_minor:string;block_credit_over_limit:boolean;name:string}>(
+          `SELECT p.credit_days,p.credit_limit_minor::text,o.block_credit_over_limit,p.name FROM core.parties p JOIN core.organizations o ON o.id=p.organization_id WHERE p.organization_id=$1 AND p.id=$2 AND p.kind='customer'`,
+          [org, body.customerId],
+        );
+        if (!control.rowCount) throw new BadRequestException("Customer not found in this workspace.");
+        const customer = control.rows[0];
+        const credit = await client.query<{balance:string;overdue_90:boolean}>(
+          `SELECT (COALESCE(SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE(c.credited,0),0)),0)+$3::bigint)::text balance,
+             COALESCE(bool_or(i.due_at<=current_date-90 AND i.total_minor>i.paid_minor+COALESCE(c.credited,0)),false) overdue_90
+           FROM finance.invoices i LEFT JOIN(SELECT invoice_id,SUM(total_minor)credited FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id)c ON c.invoice_id=i.id
+           WHERE i.organization_id=$1 AND i.customer_id=$2 AND i.status IN('issued','paid')`,
+          [org, body.customerId, Number((await client.query<{opening:string}>("SELECT opening_balance_minor::text opening FROM core.parties WHERE organization_id=$1 AND id=$2",[org,body.customerId])).rows[0]?.opening || 0)],
+        );
+        const dueAt = body.dueAt || new Date(Date.now() + Number(customer.credit_days) * 86400000).toISOString().slice(0,10);
         const totals = await calculateInvoiceForWorkspace(
           client, org, body.customerId!, body.lines!.map((line) => ({
             description: line.description!, quantity: line.quantity!, unitPriceMinor: line.unitPriceMinor!,
             productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
           })), discount, body.currency!, fallbackRateBps,
         );
+        const balanceAfter = Number(credit.rows[0]?.balance || 0) + totals.totalMinor;
+        const creditWarnings = [
+          Number(customer.credit_limit_minor) > 0 && balanceAfter > Number(customer.credit_limit_minor) ? `This invoice will take ${customer.name}'s balance over the credit limit.` : "",
+          credit.rows[0]?.overdue_90 ? `${customer.name} has an invoice overdue by 90 or more days.` : "",
+        ].filter(Boolean);
+        if (customer.block_credit_over_limit && creditWarnings.length) throw new ConflictException(creditWarnings.join(" "));
         const created = await client.query<{ id: string }>(
           `
           INSERT INTO finance.invoices(organization_id,customer_id,number,currency,due_at,billing_period,sac_code,reverse_charge,
@@ -349,7 +375,7 @@ export class FinanceController {
             body.customerId,
             body.number!.trim(),
             body.currency,
-            body.dueAt,
+            dueAt,
             body.billingPeriod ?? null,
             body.sacCode?.trim().toUpperCase() ?? null,
             body.reverseCharge ?? false,
@@ -384,6 +410,8 @@ export class FinanceController {
           supplyType: totals.supplyType,
           placeOfSupplyState: totals.placeOfSupplyState,
           status: "draft",
+          dueAt,
+          creditWarnings,
         };
       });
     } catch (error) {
