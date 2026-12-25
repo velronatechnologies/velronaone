@@ -36,6 +36,28 @@ type Party = {
   country_code?: string;
 };
 type Account = { id: string; code: string; name: string; type: string };
+type InventoryProduct = {
+  id: string;
+  sku: string;
+  name: string;
+  unit: string;
+  sale_price_minor: string;
+  cost_price_minor: string;
+  reorder_level: number;
+  is_active: boolean;
+  stock_on_hand: number;
+};
+type InventoryMovement = {
+  id: string;
+  product_id: string;
+  product_name: string;
+  sku: string;
+  movement_type: "opening" | "received" | "removed" | "sale";
+  quantity_delta: number;
+  reason: string;
+  invoice_id: string | null;
+  created_at: string;
+};
 type OrganizationProfile = {
   name: string;
   trade_name: string | null;
@@ -169,6 +191,7 @@ type Tab =
   | "overview"
   | "invoices"
   | "customers"
+  | "inventory"
   | "accounts"
   | "recurring"
   | "credit-notes"
@@ -180,6 +203,7 @@ const moduleTabs: { key: Tab; label: string }[] = [
   { key: "overview", label: "Dashboard" },
   { key: "invoices", label: "Invoices" },
   { key: "customers", label: "Customers" },
+  { key: "inventory", label: "Inventory" },
   { key: "accounts", label: "Chart of accounts" },
   { key: "recurring", label: "Recurring invoices" },
   { key: "credit-notes", label: "Credit notes" },
@@ -193,6 +217,7 @@ const navGroups: { label: string; items: Tab[] }[] = [
     label: "SALES",
     items: ["invoices", "customers", "recurring", "credit-notes", "reminders"],
   },
+  { label: "INVENTORY", items: ["inventory"] },
   { label: "FINANCE", items: ["accounts", "reports"] },
   { label: "INTEGRATIONS", items: ["whatsapp"] },
 ];
@@ -445,6 +470,8 @@ export default function Home() {
   const [ready, setReady] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [accounts, setAccounts] = useState<Account[]>([]);
+  const [inventoryProducts, setInventoryProducts] = useState<InventoryProduct[]>([]);
+  const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
   const [organization, setOrganization] = useState<OrganizationProfile | null>(
     null,
   );
@@ -529,6 +556,8 @@ export default function Home() {
       whatsAppStatus,
       nextCredits,
       nextRecurring,
+      nextInventoryProducts,
+      nextInventoryMovements,
       principal,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
@@ -538,6 +567,8 @@ export default function Home() {
       api<WhatsAppConnection>("/finance/whatsapp/status"),
       api<CreditNote[]>("/finance/credit-notes"),
       api<RecurringInvoice[]>("/finance/recurring"),
+      api<InventoryProduct[]>("/inventory/products"),
+      api<InventoryMovement[]>("/inventory/movements"),
       api<{ platformAdmin: boolean }>("/auth/me"),
     ]);
     const nextPlatformOrganizations = principal.platformAdmin
@@ -560,6 +591,8 @@ export default function Home() {
     setInvoices(nextInvoices);
     setCreditNotes(nextCredits);
     setRecurringInvoices(nextRecurring);
+    setInventoryProducts(nextInventoryProducts);
+    setInventoryMovements(nextInventoryMovements);
     setWhatsAppMissing(whatsAppStatus.missing);
     setWhatsAppConnection(whatsAppStatus);
   }, [api, token]);
@@ -663,6 +696,64 @@ export default function Home() {
       setMessage("Account added.");
     });
   }
+  function createInventoryProduct(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const priceMinor = (name: string, label: string) => {
+        const value = field(data, name);
+        const amount = value ? Number(value) : 0;
+        if (
+          !Number.isFinite(amount) ||
+          amount < 0 ||
+          Math.abs(Math.round(amount * 100) - amount * 100) > 1e-7
+        )
+          throw new Error(`${label} must be a non-negative amount with up to two decimals.`);
+        return Math.round(amount * 100);
+      };
+      const reorderLevel = Number(field(data, "reorderLevel") || "0");
+      const openingStock = Number(field(data, "openingStock") || "0");
+      if (
+        !Number.isSafeInteger(reorderLevel) ||
+        reorderLevel < 0 ||
+        !Number.isSafeInteger(openingStock) ||
+        openingStock < 0
+      )
+        throw new Error("Reorder point and opening stock must be whole numbers.");
+      await api<InventoryProduct>("/inventory/products", "POST", {
+        sku: field(data, "sku").toUpperCase(),
+        name: field(data, "productName"),
+        unit: field(data, "unit") || "pcs",
+        salePriceMinor: priceMinor("salePrice", "Selling price"),
+        costPriceMinor: priceMinor("costPrice", "Cost price"),
+        reorderLevel,
+        openingStock,
+      });
+      await refresh();
+      form.reset();
+      setMessage("Product added.");
+    });
+  }
+  function recordInventoryMovement(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const productId = field(data, "productId");
+      const quantity = Number(field(data, "quantity"));
+      if (!productId || !Number.isSafeInteger(quantity) || quantity < 1)
+        throw new Error("Choose a product and enter a positive whole quantity.");
+      await api(`/inventory/products/${productId}/movements`, "POST", {
+        direction: field(data, "direction"),
+        quantity,
+        reason: field(data, "reason"),
+      });
+      await refresh();
+      form.reset();
+      setMessage("Stock movement recorded.");
+    });
+  }
   function createInvoice(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -706,6 +797,7 @@ export default function Home() {
           description: String(description).trim(),
           quantity,
           unitPriceMinor: Math.round(price * 100),
+          productId: String(data.getAll("productId")[index] || "") || null,
         };
       });
       let customerId = field(data, "customerId");
@@ -1448,6 +1540,19 @@ export default function Home() {
               setGlobalQuery("");
             },
           })),
+        ...inventoryProducts
+          .filter((product) =>
+            `${product.sku} ${product.name}`.toLowerCase().includes(globalTerm),
+          )
+          .slice(0, 3)
+          .map((product) => ({
+            type: "Product",
+            label: `${product.sku} · ${product.name}`,
+            action: () => {
+              setTab("inventory");
+              setGlobalQuery("");
+            },
+          })),
       ].slice(0, 7)
     : [];
   const invoiceActivity = Array.from({ length: 7 }, (_, index) => {
@@ -1480,6 +1585,13 @@ export default function Home() {
       (sum, payment) => sum + Number(payment.amount_minor),
       0,
     ) || 0;
+  const lowStockProducts = inventoryProducts.filter(
+    (product) => product.is_active && product.stock_on_hand <= product.reorder_level,
+  );
+  const totalStockUnits = inventoryProducts.reduce(
+    (sum, product) => sum + product.stock_on_hand,
+    0,
+  );
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -1627,6 +1739,8 @@ export default function Home() {
                     ? "Create invoices and keep payments on track."
                     : tab === "customers"
                       ? "Manage the people and businesses you bill."
+                      : tab === "inventory"
+                        ? "Manage products, stock on hand, and movement history."
                       : tab === "accounts"
                         ? "Organize your chart of accounts."
                         : tab === "recurring"
@@ -2021,6 +2135,42 @@ export default function Home() {
                       {Array.from({ length: invoiceLineCount }, (_, index) => (
                         <div className="invoice-line-row" key={index}>
                           <label>
+                            Product stock link
+                            <select
+                              name="productId"
+                              defaultValue=""
+                              onChange={(event) => {
+                                const product = inventoryProducts.find(
+                                  (item) => item.id === event.currentTarget.value,
+                                );
+                                const row = event.currentTarget.closest(
+                                  ".invoice-line-row",
+                                );
+                                if (!product || !row) return;
+                                const description = row.querySelector<HTMLInputElement>(
+                                  'input[name="description"]',
+                                );
+                                const price = row.querySelector<HTMLInputElement>(
+                                  'input[name="price"]',
+                                );
+                                if (description) description.value = product.name;
+                                if (price && Number(product.sale_price_minor) > 0)
+                                  price.value = (
+                                    Number(product.sale_price_minor) / 100
+                                  ).toFixed(2);
+                              }}
+                            >
+                              <option value="">No inventory tracking</option>
+                              {inventoryProducts
+                                .filter((product) => product.is_active)
+                                .map((product) => (
+                                  <option key={product.id} value={product.id}>
+                                    {product.sku} · {product.name} · {product.stock_on_hand} {product.unit}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                          <label>
                             Description
                             <input
                               name="description"
@@ -2401,6 +2551,208 @@ export default function Home() {
                   <Empty
                     label="No accounts yet"
                     description="Create your first account to set up your chart."
+                  />
+                )}
+              </div>
+            </>
+          )}
+          {tab === "inventory" && (
+            <>
+              <div className="stats-grid inventory-stats">
+                <section className="stat-card">
+                  <div className="stat-label">PRODUCTS <span>▦</span></div>
+                  <strong>{inventoryProducts.length}</strong>
+                  <small>Items tracked in this workspace</small>
+                </section>
+                <section className="stat-card">
+                  <div className="stat-label">UNITS ON HAND <span>▤</span></div>
+                  <strong>{totalStockUnits.toLocaleString("en-IN")}</strong>
+                  <small>Current available quantity</small>
+                </section>
+                <section className="stat-card inventory-alert-card">
+                  <div className="stat-label">LOW STOCK <span>!</span></div>
+                  <strong>{lowStockProducts.length}</strong>
+                  <small>At or below the reorder point</small>
+                </section>
+              </div>
+
+              <div className="two-column inventory-forms">
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Add a product</h2>
+                      <p className="muted">Create a stock-tracked item</p>
+                    </div>
+                    <span className="panel-icon">＋</span>
+                  </div>
+                  <form className="form-grid" onSubmit={createInventoryProduct}>
+                    <label>
+                      SKU
+                      <input name="sku" placeholder="SKU-001" required maxLength={60} />
+                    </label>
+                    <label>
+                      Product name
+                      <input name="productName" placeholder="Product name" required maxLength={160} />
+                    </label>
+                    <label>
+                      Unit
+                      <input name="unit" placeholder="pcs, kg, box" defaultValue="pcs" required maxLength={20} />
+                    </label>
+                    <label>
+                      Selling price (₹)
+                      <input name="salePrice" type="number" min="0" step="0.01" placeholder="0.00" />
+                    </label>
+                    <label>
+                      Cost price (₹)
+                      <input name="costPrice" type="number" min="0" step="0.01" placeholder="0.00" />
+                    </label>
+                    <label>
+                      Reorder point
+                      <input name="reorderLevel" type="number" min="0" step="1" defaultValue="0" required />
+                    </label>
+                    <label>
+                      Opening stock
+                      <input name="openingStock" type="number" min="0" step="1" defaultValue="0" required />
+                    </label>
+                    <div className="inventory-form-submit">
+                      <button className="primary" disabled={busy}>Add product →</button>
+                    </div>
+                  </form>
+                </section>
+
+                <section className="panel">
+                  <div className="panel-heading">
+                    <div>
+                      <h2>Record stock movement</h2>
+                      <p className="muted">Receive stock or record a stock out</p>
+                    </div>
+                    <span className="panel-icon">↕</span>
+                  </div>
+                  <form className="form-grid" onSubmit={recordInventoryMovement}>
+                    <label className="full">
+                      Product
+                      <select name="productId" defaultValue="" required>
+                        <option value="" disabled>Select a product</option>
+                        {inventoryProducts
+                          .filter((product) => product.is_active)
+                          .map((product) => (
+                            <option key={product.id} value={product.id}>
+                              {product.sku} · {product.name} ({product.stock_on_hand} {product.unit})
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                    <label>
+                      Movement
+                      <select name="direction" defaultValue="in">
+                        <option value="in">Stock in</option>
+                        <option value="out">Stock out</option>
+                      </select>
+                    </label>
+                    <label>
+                      Quantity
+                      <input name="quantity" type="number" min="1" step="1" required />
+                    </label>
+                    <label className="full">
+                      Reason
+                      <input name="reason" placeholder="Purchase receipt, damage, or correction" required maxLength={200} />
+                    </label>
+                    <div className="inventory-form-submit">
+                      <button className="primary" disabled={busy || !inventoryProducts.some((product) => product.is_active)}>
+                        Record movement →
+                      </button>
+                    </div>
+                    {!inventoryProducts.some((product) => product.is_active) && (
+                      <p className="hint full">Add a product before recording stock.</p>
+                    )}
+                  </form>
+                </section>
+              </div>
+
+              <div className="section-heading inventory-section-heading">
+                <div>
+                  <h2>Products and stock</h2>
+                  <p className="muted">Products linked to invoices are deducted when the invoice is issued.</p>
+                </div>
+              </div>
+              <div className="table-wrap inventory-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>SKU</th>
+                      <th>PRODUCT</th>
+                      <th>ON HAND</th>
+                      <th>REORDER POINT</th>
+                      <th>SELLING PRICE</th>
+                      <th>STOCK STATUS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inventoryProducts.map((product) => {
+                      const lowStock = product.stock_on_hand <= product.reorder_level;
+                      return (
+                        <tr key={product.id}>
+                          <td><strong>{product.sku}</strong></td>
+                          <td>
+                            <strong>{product.name}</strong>
+                            <small>{product.unit} · Cost {money(product.cost_price_minor, "INR")}</small>
+                          </td>
+                          <td><strong>{product.stock_on_hand.toLocaleString("en-IN")} {product.unit}</strong></td>
+                          <td>{product.reorder_level} {product.unit}</td>
+                          <td>{money(product.sale_price_minor, "INR")}</td>
+                          <td>
+                            <span className={`badge ${lowStock ? "overdue" : "paid"}`}>
+                              {lowStock ? "Low stock" : "In stock"}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                {!inventoryProducts.length && (
+                  <Empty
+                    label="No products yet"
+                    description="Add a product with its SKU, unit, price and opening stock to start tracking inventory."
+                  />
+                )}
+              </div>
+
+              <div className="section-heading inventory-section-heading">
+                <div>
+                  <h2>Recent stock movements</h2>
+                  <p className="muted">Latest receipts, removals and invoice sales</p>
+                </div>
+              </div>
+              <div className="table-wrap inventory-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>DATE</th>
+                      <th>PRODUCT</th>
+                      <th>MOVEMENT</th>
+                      <th>QUANTITY</th>
+                      <th>REASON</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {inventoryMovements.map((movement) => (
+                      <tr key={movement.id}>
+                        <td>{new Date(movement.created_at).toLocaleString()}</td>
+                        <td><strong>{movement.sku}</strong><small>{movement.product_name}</small></td>
+                        <td>{movement.movement_type === "sale" ? "Invoice sale" : movement.movement_type}</td>
+                        <td className={movement.quantity_delta < 0 ? "inventory-quantity-out" : "inventory-quantity-in"}>
+                          {movement.quantity_delta > 0 ? "+" : ""}{movement.quantity_delta}
+                        </td>
+                        <td>{movement.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {!inventoryMovements.length && (
+                  <Empty
+                    label="No stock movements yet"
+                    description="Opening balances, stock receipts and invoice sales will appear here."
                   />
                 )}
               </div>
@@ -3901,6 +4253,12 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <circle cx="9" cy="8" r="3" />
         <path d="M3 20v-2a6 6 0 0 1 12 0v2M17 6a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 5v1" />
+      </>
+    ),
+    inventory: (
+      <>
+        <path d="m3 7 9-4 9 4v10l-9 4-9-4z" />
+        <path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4" />
       </>
     ),
     accounts: (

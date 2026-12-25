@@ -61,6 +61,22 @@ ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS state text;
 ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS postal_code text;
 ALTER TABLE core.parties ADD COLUMN IF NOT EXISTS country_code char(2) NOT NULL DEFAULT 'IN';
 
+CREATE TABLE IF NOT EXISTS inventory.products (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL REFERENCES core.organizations(id),
+  sku text NOT NULL,
+  name text NOT NULL,
+  unit text NOT NULL DEFAULT 'pcs',
+  sale_price_minor bigint NOT NULL DEFAULT 0 CHECK (sale_price_minor >= 0),
+  cost_price_minor bigint NOT NULL DEFAULT 0 CHECK (cost_price_minor >= 0),
+  reorder_level integer NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
+  is_active boolean NOT NULL DEFAULT true,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (organization_id, id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS inventory_products_org_sku_idx ON inventory.products(organization_id, lower(sku));
+CREATE INDEX IF NOT EXISTS inventory_products_org_name_idx ON inventory.products(organization_id, lower(name));
+
 CREATE TABLE IF NOT EXISTS finance.accounts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id uuid NOT NULL REFERENCES core.organizations(id),
@@ -151,6 +167,26 @@ CREATE TABLE IF NOT EXISTS finance.invoice_lines (
   unit_price_minor bigint NOT NULL CHECK (unit_price_minor >= 0),
   FOREIGN KEY (organization_id, invoice_id) REFERENCES finance.invoices(organization_id, id)
 );
+ALTER TABLE finance.invoice_lines ADD COLUMN IF NOT EXISTS product_id uuid;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'finance.invoice_lines'::regclass AND conname = 'invoice_lines_org_product_fk') THEN
+    ALTER TABLE finance.invoice_lines ADD CONSTRAINT invoice_lines_org_product_fk FOREIGN KEY (organization_id, product_id) REFERENCES inventory.products(organization_id, id);
+  END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS inventory.stock_movements (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  organization_id uuid NOT NULL,
+  product_id uuid NOT NULL,
+  movement_type text NOT NULL CHECK (movement_type IN ('opening', 'received', 'removed', 'sale')),
+  quantity_delta integer NOT NULL CHECK (quantity_delta <> 0),
+  reason text NOT NULL,
+  invoice_id uuid,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (organization_id, product_id) REFERENCES inventory.products(organization_id, id),
+  FOREIGN KEY (organization_id, invoice_id) REFERENCES finance.invoices(organization_id, id)
+);
+CREATE INDEX IF NOT EXISTS stock_movements_product_created_idx ON inventory.stock_movements(organization_id, product_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS stock_movements_org_created_idx ON inventory.stock_movements(organization_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS finance.payments (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   organization_id uuid NOT NULL,

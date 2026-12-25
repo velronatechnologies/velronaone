@@ -4,6 +4,7 @@ import { Controller, Get, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { AuthController, AuthGuard } from "./auth";
 import { FinanceController } from "./finance";
+import { InventoryController } from "./inventory";
 import { query } from "./db";
 import {
   PlatformOrganizationController,
@@ -26,6 +27,7 @@ class HealthController {
     HealthController,
     AuthController,
     FinanceController,
+    InventoryController,
     WhatsAppController,
     WhatsAppContactController,
     WhatsAppStatusController,

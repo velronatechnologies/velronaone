@@ -178,6 +178,7 @@ export class FinanceController {
         description?: string;
         quantity?: number;
         unitPriceMinor?: number;
+        productId?: string | null;
       }[];
     },
   ) {
@@ -204,7 +205,11 @@ export class FinanceController {
           !validText(line.description, 500) ||
           !Number.isSafeInteger(line.quantity) ||
           (line.quantity ?? 0) < 1 ||
-          !money(line.unitPriceMinor),
+          !money(line.unitPriceMinor) ||
+          (line.productId !== undefined &&
+            line.productId !== null &&
+            line.productId !== "" &&
+            !uuid(line.productId)),
       )
     ) {
       throw new BadRequestException(
@@ -277,14 +282,24 @@ export class FinanceController {
           ],
         );
         for (const line of body.lines!) {
+          const productId = line.productId || null;
+          if (productId) {
+            const product = await client.query(
+              "SELECT 1 FROM inventory.products WHERE organization_id=$1 AND id=$2 AND is_active=true",
+              [org, productId],
+            );
+            if (!product.rowCount)
+              throw new BadRequestException("Inventory product not found");
+          }
           await client.query(
-            "INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor) VALUES($1,$2,$3,$4,$5)",
+            "INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor,product_id) VALUES($1,$2,$3,$4,$5,$6)",
             [
               org,
               created.rows[0].id,
               line.description!.trim(),
               line.quantity,
               line.unitPriceMinor,
+              productId,
             ],
           );
         }
@@ -344,7 +359,7 @@ export class FinanceController {
     if (!invoice) throw new NotFoundException("Invoice not found");
     const lines = (
       await query(
-        "SELECT id,description,quantity,unit_price_minor FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 ORDER BY id",
+        "SELECT id,description,quantity,unit_price_minor,product_id FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 ORDER BY id",
         [org, id],
       )
     ).rows;
@@ -712,13 +727,63 @@ export class FinanceController {
   @Post("finance/invoices/:id/issue")
   async issue(@Req() req: AuthedRequest, @Param("id") id: string) {
     if (!uuid(id)) throw new BadRequestException("Invalid invoice ID");
-    const result = await query(
-      "UPDATE finance.invoices SET status='issued',issued_at=now() WHERE organization_id=$1 AND id=$2 AND status='draft' RETURNING id,status,issued_at",
-      [req.principal.organizationId, id],
-    );
-    if (!result.rowCount)
-      throw new ConflictException("Invoice is missing or is not a draft");
-    return result.rows[0];
+    const org = req.principal.organizationId;
+    return transaction(async (client) => {
+      const found = await client.query<{
+        id: string;
+        number: string;
+        status: string;
+      }>(
+        "SELECT id,number,status FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+        [org, id],
+      );
+      const invoice = found.rows[0];
+      if (!invoice || invoice.status !== "draft")
+        throw new ConflictException("Invoice is missing or is not a draft");
+      const linkedProducts = await client.query<{
+        product_id: string;
+        quantity: number;
+      }>(
+        `SELECT product_id,SUM(quantity)::integer AS quantity
+         FROM finance.invoice_lines
+         WHERE organization_id=$1 AND invoice_id=$2 AND product_id IS NOT NULL
+         GROUP BY product_id
+         ORDER BY product_id`,
+        [org, id],
+      );
+      for (const line of linkedProducts.rows) {
+        const product = await client.query<{ id: string }>(
+          "SELECT id FROM inventory.products WHERE organization_id=$1 AND id=$2 AND is_active=true FOR UPDATE",
+          [org, line.product_id],
+        );
+        if (!product.rowCount)
+          throw new ConflictException("An invoice product is no longer active");
+        const balance = await client.query<{ stock: number }>(
+          "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
+          [org, line.product_id],
+        );
+        if (balance.rows[0].stock < line.quantity)
+          throw new ConflictException(
+            `Not enough stock for an invoice product. Available: ${balance.rows[0].stock}; required: ${line.quantity}`,
+          );
+        await client.query(
+          `INSERT INTO inventory.stock_movements(organization_id,product_id,movement_type,quantity_delta,reason,invoice_id)
+           VALUES($1,$2,'sale',$3,$4,$5)`,
+          [
+            org,
+            line.product_id,
+            -line.quantity,
+            `Invoice ${invoice.number} issued`,
+            id,
+          ],
+        );
+      }
+      const updated = await client.query(
+        "UPDATE finance.invoices SET status='issued',issued_at=now() WHERE organization_id=$1 AND id=$2 RETURNING id,status,issued_at",
+        [org, id],
+      );
+      return updated.rows[0];
+    });
   }
 
   @Post("finance/invoices/:id/payments")
