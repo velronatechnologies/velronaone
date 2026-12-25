@@ -511,7 +511,6 @@ export default function Home() {
   const [gstNotRegistered, setGstNotRegistered] = useState(false);
 
   useEffect(() => {
-    setToken(localStorage.getItem("velrona_token") || "");
     setReady(true);
   }, []);
 
