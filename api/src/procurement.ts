@@ -553,13 +553,15 @@ export class ProcurementController {
       const supplier=await client.query("SELECT id FROM core.parties WHERE organization_id=$1 AND id=$2 AND kind='vendor' FOR UPDATE",[req.principal.organizationId,body.supplierId]);
       if(!supplier.rowCount)throw new NotFoundException("Supplier not found in this workspace.");
       if(body.purchaseId){
-        const purchase=await client.query<{supplier_id:string;total_minor:string;status:string;allocated_minor:string}>(
-          `SELECT x.supplier_id,x.total_minor,x.status,COALESCE(SUM(a.amount_minor),0)::text AS allocated_minor
-           FROM finance.purchases x LEFT JOIN finance.supplier_payment_allocations a ON a.organization_id=x.organization_id AND a.purchase_id=x.id
-           WHERE x.organization_id=$1 AND x.id=$2 GROUP BY x.id FOR UPDATE OF x`,[req.principal.organizationId,body.purchaseId]);
+        const purchase=await client.query<{supplier_id:string;total_minor:string;status:string}>(
+          `SELECT supplier_id,total_minor,status FROM finance.purchases
+           WHERE organization_id=$1 AND id=$2 FOR UPDATE`,[req.principal.organizationId,body.purchaseId]);
         if(!purchase.rowCount||purchase.rows[0].supplier_id!==body.supplierId)throw new NotFoundException("Purchase not found for this supplier.");
         if(!activePurchase(purchase.rows[0].status))throw new ConflictException("Payments can only be allocated to a confirmed purchase.");
-        if(Number(body.amountMinor)>Number(purchase.rows[0].total_minor)-Number(purchase.rows[0].allocated_minor))throw new BadRequestException("Payment allocation exceeds the purchase balance.");
+        const allocated=await client.query<{amount_minor:string}>(
+          "SELECT COALESCE(SUM(amount_minor),0)::text AS amount_minor FROM finance.supplier_payment_allocations WHERE organization_id=$1 AND purchase_id=$2",
+          [req.principal.organizationId,body.purchaseId]);
+        if(Number(body.amountMinor)>Number(purchase.rows[0].total_minor)-Number(allocated.rows[0].amount_minor))throw new BadRequestException("Payment allocation exceeds the purchase balance.");
       }
       const created=await client.query<{id:string;supplier_id:string;amount_minor:string;payment_mode:string;reference:string;paid_at:string}>(
         `INSERT INTO finance.supplier_payments(organization_id,supplier_id,amount_minor,payment_mode,reference,paid_at,notes,created_by)
