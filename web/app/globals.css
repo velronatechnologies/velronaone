@@ -975,6 +975,29 @@ input::placeholder {
   flex: 1;
   min-width: 0;
 }
+
+.onboarding-checklist { margin-bottom: 20px; }
+.onboarding-checklist .panel-heading { align-items: flex-start; }
+.onboarding-checklist .panel-heading h2 { margin: 3px 0 4px; }
+.onboarding-percent { color: #2a6bc9; font-size: 24px; }
+.onboarding-checklist-progress { height: 7px; border-radius: 20px; background: #e8eef7; overflow: hidden; margin: 2px 0 13px; }
+.onboarding-checklist-progress span { display: block; height: 100%; border-radius: inherit; background: #2a6bc9; transition: width .25s ease; }
+.onboarding-checklist-items { display: grid; grid-template-columns: repeat(auto-fit,minmax(245px,1fr)); gap: 8px 16px; }
+.onboarding-checklist-item { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 4px 8px; border: 1px solid #edf1f6; border-radius: 9px; color: #334155; font-size: 13px; }
+.onboarding-checklist-item .inline-link { margin-left: auto; white-space: nowrap; }
+.onboarding-check-icon { display: grid; place-items: center; flex: 0 0 21px; width: 21px; height: 21px; border: 1px solid #cbd5e1; border-radius: 50%; color: #64748b; }
+.onboarding-checklist-item.is-done .onboarding-check-icon { background: #eaf8f1; border-color: #b8e7d0; color: #188453; }
+.onboarding-import-tip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 13px; padding-top: 12px; border-top: 1px solid #edf1f6; color: #64748b; font-size: 12px; }
+.import-file-summary,.backup-callout { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 12px 14px; margin: 16px 0; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+.import-file-summary span,.backup-callout small { color: #64748b; font-size: 12px; }
+.import-mapping-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(215px,1fr)); gap: 12px; margin: 14px 0 20px; }
+.import-mapping-grid label { display: grid; gap: 5px; color: #334155; font-size: 13px; }
+.import-mapping-grid small { color: #64748b; line-height: 1.4; }
+.import-validation { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e8edf3; }
+.import-actions { margin-top: 14px; }
+.backup-callout { margin-bottom: 0; }
+.backup-callout p { margin: 3px 0 5px; }
+@media (max-width: 680px) { .import-file-summary,.backup-callout { align-items: flex-start; flex-direction: column; } }
 .topbar {
   height: 74px;
   border-bottom: 1px solid #e5e9f0;
