@@ -1174,6 +1174,7 @@ export class FinanceController {
           "UPDATE finance.invoices SET paid_minor=paid_minor+$3,status=CASE WHEN paid_minor+$3=total_minor THEN 'paid' ELSE 'issued' END WHERE organization_id=$1 AND id=$2 RETURNING status,paid_minor",
           [org, id, body.amountMinor],
         );
+        await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'invoice_payment_recorded','payment',$3,$4)",[org,req.principal.userId,payment.rows[0].id,JSON.stringify({invoiceId:id,amountMinor:body.amountMinor,mode})]);
         return { payment: payment.rows[0], invoice: updated.rows[0] };
       });
     } catch (error) {

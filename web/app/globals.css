@@ -5347,3 +5347,19 @@ tbody tr:hover {
   overscroll-behavior-y: contain;
 }
 
+.workspace-quick-switch {
+  display: grid;
+  gap: 5px;
+  margin: 10px 14px 14px;
+  color: var(--muted, #667085);
+  font-size: 11px;
+}
+.workspace-quick-switch select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 10px;
+  border: 1px solid #dfe5ef;
+  border-radius: 9px;
+  color: #25324a;
+  background: #fff;
+}

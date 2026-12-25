@@ -14,7 +14,8 @@
     "test:purchases": "node test/purchase-flow.mjs",
     "test:purchase-lifecycle": "node test/purchase-lifecycle-flow.mjs",
     "test:receivables": "node test/receivables-flow.mjs",
-    "test:next-phase": "node test/next-phase-flow.mjs"
+    "test:next-phase": "node test/next-phase-flow.mjs",
+    "test:roles": "node test/roles-permissions-flow.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

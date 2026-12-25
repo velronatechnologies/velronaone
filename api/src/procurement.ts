@@ -235,7 +235,6 @@ async function audit(client: PoolClient, organizationId: string, userId: string,
 export class ProcurementController {
   @Get("suppliers")
   async suppliers(@Req() req: AuthedRequest, @Query("q") q?: string) {
-    requireCosts(req);
     const search = q?.trim() || "";
     return (await query(
       `SELECT p.id,p.name,p.contact_person,p.email,p.phone_e164,p.gstin,p.address_line1,p.address_line2,
@@ -253,7 +252,6 @@ export class ProcurementController {
 
   @Get("suppliers/:id")
   async supplier(@Req() req: AuthedRequest, @Param("id") id: string) {
-    requireCosts(req);
     if (!uuid(id)) throw new BadRequestException("Invalid supplier ID.");
     const supplier = (await query(
       `SELECT id,name,contact_person,email,phone_e164,gstin,address_line1,address_line2,city,state,postal_code,
@@ -270,7 +268,6 @@ export class ProcurementController {
     address?: string; addressLine1?: string; addressLine2?: string; city?: string; state?: string;
     postalCode?: string; countryCode?: string; openingBalanceMinor?: number; notes?: string;
   }) {
-    requireCosts(req);
     const phone = (body.phoneE164 ?? body.phone)?.trim() || null;
     const email = body.email?.trim().toLowerCase() || null;
     const gstin = body.gstin?.trim().toUpperCase() || null;
@@ -296,7 +293,6 @@ export class ProcurementController {
     addressLine1?: string | null; addressLine2?: string | null; city?: string | null; state?: string | null;
     postalCode?: string | null; countryCode?: string; openingBalanceMinor?: number; notes?: string | null;
   }) {
-    requireCosts(req);
     if (!uuid(id) || (body.name !== undefined && !text(body.name,160)) || (body.openingBalanceMinor !== undefined && !money(body.openingBalanceMinor)))
       throw new BadRequestException("Enter valid supplier details.");
     const phone = body.phone?.trim() || null;
@@ -329,7 +325,6 @@ export class ProcurementController {
   @Get("purchases")
   async purchases(@Req() req: AuthedRequest, @Query("supplierId") supplierId?: string, @Query("status") status?: string,
     @Query("paymentStatus") paymentStatus?: string, @Query("from") from?: string, @Query("to") to?: string) {
-    requireCosts(req);
     if ((supplierId && !uuid(supplierId)) || (status && !["draft","confirmed","cancelled","posted","void"].includes(status)) ||
       (paymentStatus && !["paid","partial","unpaid"].includes(paymentStatus)) || (from && !date(from)) || (to && !date(to)))
       throw new BadRequestException("Choose valid purchase filters.");
@@ -355,7 +350,6 @@ export class ProcurementController {
 
   @Get("purchases/:id")
   async purchase(@Req() req: AuthedRequest, @Param("id") id: string) {
-    requireCosts(req);
     if (!uuid(id)) throw new BadRequestException("Invalid purchase ID.");
     const org = req.principal.organizationId;
     const header = (await query(
@@ -378,7 +372,6 @@ export class ProcurementController {
 
   @Post("purchases")
   async createPurchase(@Req() req: AuthedRequest, @Body() body: PurchaseInput) {
-    requireCosts(req);
     if (!uuid(body.supplierId) || !text(body.number,40) || !date(body.purchaseDate) || (body.dueDate !== undefined && !date(body.dueDate)) ||
       !/^[A-Z]{3}$/.test(body.currency || "INR") || (body.discountMinor !== undefined && !money(body.discountMinor)) ||
       (body.supplierInvoiceNumber !== undefined && body.supplierInvoiceNumber.length > 80) || ![undefined,"draft","confirmed"].includes(body.status))
@@ -413,7 +406,6 @@ export class ProcurementController {
 
   @Patch("purchases/:id")
   async updatePurchase(@Req() req: AuthedRequest,@Param("id") id: string,@Body() body: PurchaseInput) {
-    requireCosts(req);
     if (!uuid(id) || (body.supplierId !== undefined && !uuid(body.supplierId)) || (body.number !== undefined && !text(body.number,40)) ||
       (body.purchaseDate !== undefined && !date(body.purchaseDate)) || (body.dueDate !== undefined && !date(body.dueDate)) ||
       (body.discountMinor !== undefined && !money(body.discountMinor)) || (body.lines !== undefined && !Array.isArray(body.lines)))
@@ -476,7 +468,6 @@ export class ProcurementController {
 
   @Post("purchases/:id/confirm")
   async confirmPurchase(@Req() req: AuthedRequest,@Param("id") id: string) {
-    requireCosts(req);
     if (!uuid(id)) throw new BadRequestException("Invalid purchase ID.");
     return transaction(async (client) => {
       const found=await client.query<{id:string;number:string;status:string}>("SELECT id,number,status FROM finance.purchases WHERE organization_id=$1 AND id=$2 FOR UPDATE",[req.principal.organizationId,id]);
@@ -494,7 +485,6 @@ export class ProcurementController {
 
   @Post("purchases/:id/cancel")
   async cancelPurchase(@Req() req: AuthedRequest,@Param("id") id: string) {
-    requireCosts(req);
     if (!uuid(id)) throw new BadRequestException("Invalid purchase ID.");
     return transaction(async (client) => {
       const found=await client.query<{id:string;number:string;status:string}>("SELECT id,number,status FROM finance.purchases WHERE organization_id=$1 AND id=$2 FOR UPDATE",[req.principal.organizationId,id]);
@@ -512,7 +502,6 @@ export class ProcurementController {
 
   @Get("suppliers/:id/ledger")
   async supplierLedger(@Req() req: AuthedRequest,@Param("id") id: string) {
-    requireCosts(req);
     if(!uuid(id))throw new BadRequestException("Invalid supplier ID.");
     const org=req.principal.organizationId;
     const supplier=(await query("SELECT id,name,contact_person,email,phone_e164,gstin,address_line1,address_line2,city,state,postal_code,country_code,notes,opening_balance_minor FROM core.parties WHERE organization_id=$1 AND id=$2 AND kind='vendor'",[org,id])).rows[0];
@@ -535,7 +524,6 @@ export class ProcurementController {
 
   @Get("supplier-payments")
   async supplierPayments(@Req() req: AuthedRequest,@Query("supplierId") supplierId?: string) {
-    requireCosts(req);
     if(supplierId&&!uuid(supplierId))throw new BadRequestException("Invalid supplier ID.");
     return (await query(
       `SELECT sp.id,sp.supplier_id,p.name AS supplier_name,sp.amount_minor,sp.payment_mode,sp.reference,sp.paid_at,sp.notes,
@@ -549,7 +537,6 @@ export class ProcurementController {
 
   @Post("supplier-payments")
   async createSupplierPayment(@Req() req: AuthedRequest,@Body() body:{supplierId?:string;purchaseId?:string;amountMinor?:number;paymentMode?:string;reference?:string;paidAt?:string;notes?:string}) {
-    requireCosts(req);
     if(!uuid(body.supplierId)|| (body.purchaseId!==undefined&&!uuid(body.purchaseId)) || !Number.isSafeInteger(body.amountMinor) || (body.amountMinor||0)<1 ||
       !["cash","upi","bank_transfer","cheque"].includes(body.paymentMode||"") || !text(body.reference,100)||!date(body.paidAt)|| (body.notes&&body.notes.length>1000))
       throw new BadRequestException("Enter a supplier, positive amount, payment mode, reference and valid date.");
@@ -581,7 +568,6 @@ export class ProcurementController {
 
   @Get("supplier-payables")
   async supplierPayables(@Req() req:AuthedRequest) {
-    requireCosts(req);
     return (await query(
       `WITH open_purchases AS (
          SELECT x.id,x.organization_id,x.supplier_id,x.due_date,x.total_minor-COALESCE(SUM(a.amount_minor),0) AS pending_minor
@@ -613,7 +599,6 @@ export class ProcurementController {
 
   @Get("purchase-summary")
   async purchaseSummary(@Req() req:AuthedRequest) {
-    requireCosts(req);
     return (await query(
       `SELECT COALESCE((SELECT SUM(p.opening_balance_minor+COALESCE(x.total,0)-COALESCE(y.paid,0)) FROM core.parties p
           LEFT JOIN (SELECT supplier_id,SUM(total_minor) total FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') GROUP BY supplier_id)x ON x.supplier_id=p.id
@@ -629,7 +614,6 @@ export class ProcurementController {
 
   @Get("purchase-reports")
   async purchaseReports(@Req() req:AuthedRequest,@Query("from") from?:string,@Query("to") to?:string) {
-    requireCosts(req);
     if((from&&!date(from))||(to&&!date(to)))throw new BadRequestException("Choose valid report dates.");
     const org=req.principal.organizationId,start=from||"2000-01-01",end=to||"2999-12-31";
     const [bySupplier,byProduct,gstInput]=await Promise.all([

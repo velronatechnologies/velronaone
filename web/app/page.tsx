@@ -77,6 +77,7 @@ type InventorySettings = {
   sample_data_loaded_at: string | null;
 };
 type OrganizationProfile = {
+  id?: string;
   name: string;
   trade_name: string | null;
   gstin: string | null;
@@ -243,8 +244,10 @@ type CustomerLedger = { customer:Party & {credit_days:number;credit_limit_minor:
 type OutstandingRow = { id:string; number:string; currency:string; invoice_date:string; due_at:string; total_minor:string; received_minor:string; pending_minor:string; customer_id:string;customer:string; ageing_bucket:string; days_overdue:number };
 type CustomerBalanceRow={id:string;name:string;currency:string;opening_balance_minor:string;billed_minor:string;received_minor:string;pending_minor:string;max_days_overdue:number};
 type DashboardSummary = { receivable:{currency:string;amount:string}[]; payable:{currency:string;amount:string}[]; todays_collection:{currency:string;amount:string}[];overdue_amount:string;due_today:string;collected_month:string;top_customers:CustomerBalanceRow[];recent_payments:{id:string;receipt_number:string;amount_minor:string;payment_mode:string;received_at:string;customer_id:string;customer_name:string}[] };
-type WorkspaceMember = { user_id:string;email:string;role:string;can_view_cost:boolean;can_delete_invoices:boolean };
-type CoreReport = {profit:{currency:string;sales_minor:string;cost_minor:string;profit_minor:string}[];sales:{date:string;currency:string;sales_minor:string;invoice_count:number}[];stock:{sku:string;name:string;unit:string;stock_on_hand:number;reorder_level:number;stock_value_minor:string;low_stock:boolean}[];receivables:{customer:string;currency:string;pending_minor:string}[];payables:{supplier:string;currency:string;pending_minor:string}[]};
+type WorkspaceMember = { user_id:string;email:string;phone_e164?:string|null;role:string;can_view_cost:boolean;can_delete_invoices:boolean;is_active:boolean };
+type WorkspaceInvite = {id:string;email:string|null;phone_e164:string|null;role:string;expires_at:string;accepted_at:string|null;created_at:string};
+type WorkspaceChoice = {id:string;name:string;trade_name:string|null;role:string};
+type CoreReport = {profit?:{currency:string;sales_minor:string;cost_minor:string;profit_minor:string}[];sales:{date:string;currency:string;sales_minor:string;invoice_count:number}[];stock:{sku:string;name:string;unit:string;stock_on_hand:number;reorder_level:number;stock_value_minor?:string;low_stock:boolean}[];receivables:{customer:string;currency:string;pending_minor:string}[];payables:{supplier:string;currency:string;pending_minor:string}[]};
 type ImportField = { key:string; label:string; required?:boolean; aliases:string[]; instruction:string };
 type ImportHistory = {id:string;import_type:string;file_name:string;duplicate_mode:string;total_rows:number;success_count:number;skipped_count:number;error_count:number;created_at:string;imported_by:string|null};
 type ImportValidationRow = {row:number;status:"insert"|"update"|"skip"|"error";message:string};
@@ -633,6 +636,7 @@ function ProductLanding({
 
 export default function Home() {
   const [token, setToken] = useState("");
+  const [inviteToken,setInviteToken]=useState("");
   const [ready, setReady] = useState(false);
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>("checking");
   const [selectedModule, setSelectedModule] = useState<"billing" | "inventory" | null>(null);
@@ -681,6 +685,13 @@ export default function Home() {
   const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [purchaseLineCount, setPurchaseLineCount] = useState(1);
   const [workspaceMembers,setWorkspaceMembers]=useState<WorkspaceMember[]>([]);
+  const [workspaceInvites,setWorkspaceInvites]=useState<WorkspaceInvite[]>([]);
+  const [workspaces,setWorkspaces]=useState<WorkspaceChoice[]>([]);
+  const [inviteLink,setInviteLink]=useState("");
+  const [auditUserFilter,setAuditUserFilter]=useState("");
+  const [auditActionFilter,setAuditActionFilter]=useState("");
+  const [auditFromFilter,setAuditFromFilter]=useState("");
+  const [auditToFilter,setAuditToFilter]=useState("");
   const [auditEntries,setAuditEntries]=useState<{id:string;action:string;entity_type:string;actor_email:string|null;created_at:string;details:Record<string,unknown>}[]>([]);
   const [coreReport,setCoreReport]=useState<CoreReport|null>(null);
   const [importType,setImportType]=useState("products");
@@ -748,6 +759,8 @@ export default function Home() {
   const [gstNotRegistered, setGstNotRegistered] = useState(false);
 
   useEffect(() => {
+    const invitation = new URLSearchParams(window.location.search).get("invite");
+    if (invitation) setInviteToken(invitation);
     setReady(true);
   }, []);
 
@@ -818,30 +831,32 @@ export default function Home() {
       nextCreditControl,
       principal,
       nextImportHistory,
+      nextWorkspaces,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
-      api<Account[]>("/finance/accounts"),
-      api<Party[]>("/parties"),
-      api<Invoice[]>("/finance/invoices"),
-      api<WhatsAppConnection>("/finance/whatsapp/status"),
-      api<CreditNote[]>("/finance/credit-notes"),
-      api<RecurringInvoice[]>("/finance/recurring"),
+      api<Account[]>("/finance/accounts").catch(()=>[]),
+      api<Party[]>("/parties").catch(()=>[]),
+      api<Invoice[]>("/finance/invoices").catch(()=>[]),
+      api<WhatsAppConnection>("/finance/whatsapp/status").catch(()=>({ready:false,missing:[],connected:false,display_name:null,display_phone_number:null,display_name_verified:false,connected_at:null,revocation_pending:false,revocation_error:null,embedded_signup_ready:false,signup_missing:[]})),
+      api<CreditNote[]>("/finance/credit-notes").catch(()=>[]),
+      api<RecurringInvoice[]>("/finance/recurring").catch(()=>[]),
       api<InventoryProduct[]>("/inventory/products"),
       api<InventoryMovement[]>("/inventory/movements"),
-      api<InventorySettings>("/inventory/settings"),
+      api<InventorySettings>("/inventory/settings").catch(()=>({allow_negative_stock:false,sample_data_loaded_at:null})),
       api<Purchase[]>("/purchases").catch(()=>[]),
       api<Supplier[]>("/suppliers").catch(()=>[]),
       api<PurchaseSummary>("/purchase-summary").catch(()=>({total_payable_minor:"0",purchases_this_month_minor:"0",due_this_week_minor:"0"})),
       api<SupplierPayable[]>("/supplier-payables").catch(()=>[]),
       api<SupplierPayment[]>("/supplier-payments").catch(()=>[]),
-      api<Record<string, unknown>[]>("/finance/customer-receipts"),
-      api<OutstandingRow[]>("/finance/reports/outstanding"),
-      api<DashboardSummary>("/finance/dashboard/summary"),
+      api<Record<string, unknown>[]>("/finance/customer-receipts").catch(()=>[]),
+      api<OutstandingRow[]>("/finance/reports/outstanding").catch(()=>[]),
+      api<DashboardSummary>("/finance/dashboard/summary").catch(()=>({receivable:[],payable:[],todays_collection:[],overdue_amount:"0",due_today:"0",collected_month:"0",top_customers:[],recent_payments:[]})),
       api<CustomerBalanceRow[]>("/finance/reports/customer-outstanding").catch(()=>[]),
       api<{rows:Record<string,unknown>[];by_mode:Record<string,number>;total_minor:number}>("/finance/reports/collections").catch(()=>({rows:[],by_mode:{},total_minor:0})),
       api<{block_credit_over_limit:boolean}>("/finance/credit-control").catch(()=>({block_credit_over_limit:false})),
       api<{ platformAdmin: boolean; role:string; canViewCost:boolean; canDeleteInvoices:boolean }>("/auth/me"),
       api<ImportHistory[]>("/imports/history").catch(()=>[]),
+      api<WorkspaceChoice[]>("/auth/workspaces").catch(()=>[]),
     ]);
     const nextPlatformOrganizations = principal.platformAdmin
       ? await api<PlatformOrganization[]>("/platform/organizations")
@@ -881,6 +896,7 @@ export default function Home() {
     setWhatsAppMissing(whatsAppStatus.missing);
     setWhatsAppConnection(whatsAppStatus);
     setImportHistory(nextImportHistory);
+    setWorkspaces(nextWorkspaces);
   }, [api, token]);
 
   const refreshPlatformModuleStatuses = useCallback(async () => {
@@ -1033,16 +1049,19 @@ export default function Home() {
   async function previewSpreadsheet(){setImportWorking(true);try{const result=await api<{total:number;validCount:number;skippedCount:number;errorCount:number;rows:ImportValidationRow[]}>(`/imports/${importType}/preview`,"POST",{rows:rowsForImport(),duplicateMode});setImportPreview(result);setImportResult(null);}catch(error){setMessage(error instanceof Error?error.message:"Could not validate this spreadsheet.");}finally{setImportWorking(false);}}
   async function confirmSpreadsheet(){setImportWorking(true);try{const result=await api<{id:string;imported:number;skipped:number;errorCount:number;total:number;errors:{row:number;status:"error"|"skipped";message:string}[]}>(`/imports/${importType}`,"POST",{rows:rowsForImport(),duplicateMode,fileName:importFileName});setImportResult(result);setImportPreview(null);await refresh();setMessage(`Import finished: ${result.imported} imported, ${result.skipped} skipped, ${result.errorCount} errors.`);}catch(error){setMessage(error instanceof Error?error.message:"Import failed; no rows were saved.");}finally{setImportWorking(false);}}
   async function downloadImportErrors(id:string,knownErrors?:{row:number;status:"error"|"skipped";message:string}[]){try{const XLSX=await import("xlsx");const errors=knownErrors??(await api<{errors:{row:number;status:"error"|"skipped";message:string}[]}>(`/imports/history/${id}/errors`)).errors;const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(errors.map(error=>({"Row number":error.row,Status:error.status,Reason:error.message}))),"Import errors");XLSX.writeFile(book,`velrona-import-errors-${id}.xlsx`);}catch(error){setMessage(error instanceof Error?error.message:"Could not download the error report.");}}
-  async function downloadWorkbook(kind:string){const XLSX=await import("xlsx");const products=inventoryProducts.map(p=>({SKU:p.sku,"Product name":p.name,Category:p.category||"",Unit:p.unit,"Selling price":Number(p.sale_price_minor)/100,...(permissions.canViewCost?{"Cost price":Number(p.cost_price_minor)/100}:{}),"Current stock":p.stock_on_hand,"Reorder point":p.reorder_level,"HSN code":p.hsn_code||"","GST %":Number(p.gst_rate_bps)/100}));const customers=parties.filter(p=>p.kind==="customer").map(p=>{const balance=customerBalances.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,"Total billed":Number(balance?.billed_minor||0)/100,"Total received":Number(balance?.received_minor||0)/100,Outstanding:Number(balance?.pending_minor||0)/100};});const suppliersExport=suppliers.map(p=>{const balance=supplierPayables.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,Payable:Number(balance?.pending_minor||p.pending_minor||0)/100};});const invoiceRows=invoices.filter(i=>(!exportFrom||(i.issued_at||i.created_at)>=exportFrom)&&(!exportTo||(i.issued_at||i.created_at).slice(0,10)<=exportTo)).map(i=>({Invoice:i.number,Customer:i.customer,Status:i.status,Date:i.issued_at||i.created_at,Currency:i.currency,Total:Number(i.total_minor)/100,Paid:Number(i.paid_minor)/100}));const purchaseRows=purchases.filter(p=>(!exportFrom||p.purchase_date>=exportFrom)&&(!exportTo||p.purchase_date<=exportTo)).map(p=>({Purchase:p.number,Supplier:p.supplier_name,Status:p.status,Date:p.purchase_date,Due:p.due_date,Currency:p.currency,Total:Number(p.total_minor)/100,Paid:Number(p.paid_minor)/100,Payment:p.payment_status}));const movementRows=inventoryMovements.map(m=>({Date:m.created_at,SKU:m.sku,Product:m.product_name,Type:m.movement_type,Change:m.quantity_delta,"Stock before":m.stock_before,"Stock after":m.stock_after,Reason:m.reason,"Reference type":m.reference_type,"Reference ID":m.reference_id}));const customerPaymentRows=customerReceipts.map(r=>({Receipt:r.receipt_number,Customer:r.customer_name,Date:r.received_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const supplierPaymentRows=supplierPayments.map(r=>({Supplier:r.supplier_name,Date:r.paid_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const outstanding=outstandingRows.map(r=>({Invoice:r.number,Customer:r.customer,Currency:r.currency,"Due date":r.due_at,Pending:Number(r.pending_minor)/100,Ageing:r.ageing_bucket}));const sheets:Record<string,Record<string,unknown>[]>=kind==="backup"?{Products:products,Customers:customers,Suppliers:suppliersExport,Invoices:invoiceRows,Purchases:purchaseRows,"Customer payments":customerPaymentRows,"Supplier payments":supplierPaymentRows,"Stock movements":movementRows}:{};let rows:Record<string,unknown>[]=[];
+  async function downloadWorkbook(kind:string){try{await api(`/exports/authorize?kind=${encodeURIComponent(kind)}`);}catch(error){setMessage(error instanceof Error?error.message:"You don't have permission to export this data.");return;}const XLSX=await import("xlsx");const products=inventoryProducts.map(p=>({SKU:p.sku,"Product name":p.name,Category:p.category||"",Unit:p.unit,"Selling price":Number(p.sale_price_minor)/100,...(permissions.canViewCost?{"Cost price":Number(p.cost_price_minor)/100}:{}),"Current stock":p.stock_on_hand,"Reorder point":p.reorder_level,"HSN code":p.hsn_code||"","GST %":Number(p.gst_rate_bps)/100}));const customers=parties.filter(p=>p.kind==="customer").map(p=>{const balance=customerBalances.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,"Total billed":Number(balance?.billed_minor||0)/100,"Total received":Number(balance?.received_minor||0)/100,Outstanding:Number(balance?.pending_minor||0)/100};});const suppliersExport=suppliers.map(p=>{const balance=supplierPayables.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,Payable:Number(balance?.pending_minor||p.pending_minor||0)/100};});const invoiceRows=invoices.filter(i=>(!exportFrom||(i.issued_at||i.created_at)>=exportFrom)&&(!exportTo||(i.issued_at||i.created_at).slice(0,10)<=exportTo)).map(i=>({Invoice:i.number,Customer:i.customer,Status:i.status,Date:i.issued_at||i.created_at,Currency:i.currency,Total:Number(i.total_minor)/100,Paid:Number(i.paid_minor)/100}));const purchaseRows=purchases.filter(p=>(!exportFrom||p.purchase_date>=exportFrom)&&(!exportTo||p.purchase_date<=exportTo)).map(p=>({Purchase:p.number,Supplier:p.supplier_name,Status:p.status,Date:p.purchase_date,Due:p.due_date,Currency:p.currency,Total:Number(p.total_minor)/100,Paid:Number(p.paid_minor)/100,Payment:p.payment_status}));const movementRows=inventoryMovements.map(m=>({Date:m.created_at,SKU:m.sku,Product:m.product_name,Type:m.movement_type,Change:m.quantity_delta,"Stock before":m.stock_before,"Stock after":m.stock_after,Reason:m.reason,"Reference type":m.reference_type,"Reference ID":m.reference_id}));const customerPaymentRows=customerReceipts.map(r=>({Receipt:r.receipt_number,Customer:r.customer_name,Date:r.received_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const supplierPaymentRows=supplierPayments.map(r=>({Supplier:r.supplier_name,Date:r.paid_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const outstanding=outstandingRows.map(r=>({Invoice:r.number,Customer:r.customer,Currency:r.currency,"Due date":r.due_at,Pending:Number(r.pending_minor)/100,Ageing:r.ageing_bucket}));const sheets:Record<string,Record<string,unknown>[]>=kind==="backup"?{Products:products,Customers:customers,Suppliers:suppliersExport,Invoices:invoiceRows,Purchases:purchaseRows,"Customer payments":customerPaymentRows,"Supplier payments":supplierPaymentRows,"Stock movements":movementRows}:{};let rows:Record<string,unknown>[]=[];
     if(kind!=="backup"){if(kind==="products"||kind==="stock")rows=products;if(kind==="customers")rows=customers;if(kind==="suppliers")rows=suppliersExport;if(kind==="sales"||kind==="invoices")rows=invoiceRows;if(kind==="purchases")rows=purchaseRows;if(kind==="stock-movements")rows=movementRows;if(kind==="outstanding")rows=outstanding;if(kind==="collections")rows=collectionReport.rows.map(r=>({Receipt:r.receipt_number,Customer:r.customer_name,Date:r.received_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Allocated:Number(r.allocated_minor)/100,Advance:Number(r.advance_minor)/100,Reference:r.reference}));if(kind==="customer-payments")rows=customerPaymentRows;if(kind==="supplier-payments")rows=supplierPaymentRows;if(kind==="customer-ledger"&&customerLedger)rows=customerLedger.entries.map(r=>({Date:r.date,Entry:r.description,Debit:Number(r.debit_minor)/100,Credit:Number(r.credit_minor)/100,"Running balance":r.running_balance_minor/100}));sheets[kind]=rows;}
     const book=XLSX.utils.book_new();for(const [sheetName,sheetRows] of Object.entries(sheets))XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(sheetRows),sheetName.slice(0,31));XLSX.writeFile(book,`velrona-one-${kind}.xlsx`);const stamp=new Date().toISOString();setLastBackupAt(stamp);if(typeof window!=="undefined")localStorage.setItem(`velrona-one-last-export-${organization?.name||"workspace"}`,stamp);
   }
   async function downloadTemplate(type:string){const XLSX=await import("xlsx");const fields=importFields[type]||importFields.products;const sample:Record<string,unknown>={};for(const field of fields){if(type==="products"){sample[field.label]=({SKU:"DEMO-001","Product name":"Sample product",Category:"General",Unit:"pcs","Selling price":100,"Cost price":60,"HSN code":"","GST %":18,"Reorder point":5,"Opening stock":25} as Record<string,unknown>)[field.label]??"";}else sample[field.label]=({"Customer name":"Sample customer","Supplier name":"Sample supplier",Phone:"+919876543210",Email:"sample@example.com",GSTIN:"",Address:"12 Sample Street",City:"Chennai",State:"Tamil Nadu","Postal code":"600001","Opening balance":0,"Credit days":15,"Credit limit":50000} as Record<string,unknown>)[field.label]??"";}const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([sample]),"Data");XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(fields.map(field=>({Column:field.label,Required:field.required?"Yes":"No",Instructions:field.instruction}))),"Instructions");XLSX.writeFile(book,`velrona-${type}-template.xlsx`);}
-  async function loadTeam(){const [members,audit]=await Promise.all([api<WorkspaceMember[]>("/workspace/members"),api<{id:string;action:string;entity_type:string;actor_email:string|null;created_at:string;details:Record<string,unknown>}[]>("/workspace/audit")]);setWorkspaceMembers(members);setAuditEntries(audit);}
+  async function loadTeam(){const query=new URLSearchParams();if(auditUserFilter)query.set("userId",auditUserFilter);if(auditActionFilter)query.set("action",auditActionFilter);if(auditFromFilter)query.set("from",auditFromFilter);if(auditToFilter)query.set("to",auditToFilter);const [members,invites,audit]=await Promise.all([api<WorkspaceMember[]>("/workspace/members"),api<WorkspaceInvite[]>("/workspace/invites"),api<{id:string;action:string;entity_type:string;actor_email:string|null;created_at:string;details:Record<string,unknown>}[]>(`/workspace/audit${query.size?`?${query}`:""}`)]);setWorkspaceMembers(members);setWorkspaceInvites(invites);setAuditEntries(audit);}
+  async function inviteWorkspaceUser(event:FormEvent<HTMLFormElement>){event.preventDefault();const data=new FormData(event.currentTarget);try{const result=await api<{inviteLink:string}>("/workspace/invites","POST",{email:field(data,"email")||undefined,phoneE164:field(data,"phoneE164")||undefined,role:field(data,"role")});setInviteLink(result.inviteLink);await loadTeam();setMessage("Invitation created. Share the one-time link with the invited person.");}catch(error){setMessage(error instanceof Error?error.message:"Could not create invitation.");}}
   async function addTeamMember(event:FormEvent<HTMLFormElement>){event.preventDefault();const data=new FormData(event.currentTarget);try{await api("/workspace/members","POST",{email:field(data,"email"),role:field(data,"role")});event.currentTarget.reset();await loadTeam();setMessage("Workspace member role saved.");}catch(error){setMessage(error instanceof Error?error.message:"Could not add this member.");}}
   async function loadCoreReport(){setCoreReport(await api<CoreReport>("/finance/reports/core"));}
   async function loadCollectionReport(){setCollectionReport(await api<{rows:Record<string,unknown>[];by_mode:Record<string,number>;total_minor:number}>(`/finance/reports/collections?from=${collectionFrom}&to=${collectionTo}&paymentMode=${collectionMode}`));}
-  async function updateMember(member:WorkspaceMember,field:"role"|"canViewCost"|"canDeleteInvoices",value:string|boolean){await api(`/workspace/members/${member.user_id}`,"PATCH",{[field]:value});await loadTeam();}
+  async function updateMember(member:WorkspaceMember,field:"role"|"canViewCost"|"canDeleteInvoices"|"isActive",value:string|boolean){try{await api(`/workspace/members/${member.user_id}`,"PATCH",{[field]:value});await loadTeam();}catch(error){setMessage(error instanceof Error?error.message:"Could not update this member.");}}
+  async function switchWorkspace(organizationId:string){try{const result=await api<{token:string}>("/auth/switch-workspace","POST",{organizationId});localStorage.setItem("velrona_token",result.token);setToken(result.token);setSelected(null);setSelectedModule(null);setTab("overview");setOnboardingStep("checking");setMessage("");}catch(error){setMessage(error instanceof Error?error.message:"Could not switch workspace.");}}
+  async function acceptWorkspaceInvite(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=event.currentTarget,data=new FormData(form);void run(async()=>{const result=await api<{token:string}>("/auth/accept-invite","POST",{token:inviteToken,email:field(data,"email"),phoneE164:field(data,"phoneE164")||undefined,password:field(data,"password")},"");localStorage.setItem("velrona_token",result.token);history.replaceState({},"",window.location.pathname);setInviteToken("");setToken(result.token);setOnboardingStep("checking");form.reset();});}
 
   function openModule(module: "billing" | "inventory", startTab?: Tab) {
     void run(async () => {
@@ -1818,6 +1837,7 @@ export default function Home() {
           : "CHECKING STATUS";
 
   if (!ready) return <main className="loading">Loading Velrona One…</main>;
+  if (!token && inviteToken) return <main className="auth-page"><div className="auth-card"><img className="auth-logo-image" src="/velrona-one-logo.png" alt="Velrona One"/><p className="eyebrow">WORKSPACE INVITATION</p><h1>Join a Velrona One workspace</h1><p className="muted">Use the invited email address and create a password to activate your workspace access.</p><form className="stack-form" onSubmit={acceptWorkspaceInvite}><label>Email<input name="email" type="email" autoComplete="email" required/></label><label>Phone (if invited by phone)<input name="phoneE164" type="tel" placeholder="+919876543210"/></label><label>Create password<input name="password" type="password" autoComplete="new-password" minLength={12} required/></label><button className="primary" disabled={busy}>Accept invitation</button></form>{message&&<div className="notice error">{message}</div>}</div></main>;
   if (!token)
     if (!showAuth)
       return (
@@ -2149,7 +2169,17 @@ export default function Home() {
   const customerCount = parties.filter((p) => p.kind === "customer").length;
   // One selected module is the initial landing choice only. Once in a
   // workspace, Billing and Inventory share the same navigation and records.
-  const enabledModuleTabs = moduleTabs.filter((item)=>((item.key!=="purchases"&&item.key!=="suppliers")||permissions.canViewCost)&&((item.key!=="core-reports")||["owner","admin","manager"].includes(permissions.role))&&((item.key!=="team")||["owner","admin"].includes(permissions.role)));
+  const roleIn=(...roles:string[])=>roles.includes(permissions.role);
+  const enabledModuleTabs = moduleTabs.filter((item)=>{
+    if(["invoices","customers","credit-notes"].includes(item.key))return roleIn("owner","admin","manager","cashier","accountant","viewer");
+    if(["purchases","suppliers"].includes(item.key))return roleIn("owner","admin","manager","accountant");
+    if(item.key==="receivables"||item.key==="reminders")return roleIn("owner","admin","manager","accountant","viewer");
+    if(item.key==="imports")return roleIn("owner","admin");
+    if(item.key==="team")return roleIn("owner","admin");
+    if(item.key==="core-reports"||item.key==="reports"||item.key==="accounts")return roleIn("owner","admin","manager","accountant");
+    if(item.key==="whatsapp")return roleIn("owner","admin");
+    return true;
+  });
   const nav = platformAdmin
     ? [...enabledModuleTabs, { key: "platform" as const, label: "Platform admin" }]
     : enabledModuleTabs;
@@ -2315,6 +2345,7 @@ export default function Home() {
             ⌄
           </span>
         </div>
+        {workspaces.length>1&&<label className="workspace-quick-switch"><span>Workspace</span><select aria-label="Switch workspace" value={organization?.id||""} onChange={event=>void switchWorkspace(event.target.value)}>{workspaces.map(workspace=><option key={workspace.id} value={workspace.id}>{workspace.trade_name||workspace.name} · {workspace.role}</option>)}</select></label>}
         <nav aria-label="Main navigation" className="sidebar-navigation">
           {visibleNavGroups.map((group) => (
             <div className="nav-group" key={group.label}>
@@ -2471,7 +2502,7 @@ export default function Home() {
                   year: "numeric",
                 })}
               </span>
-              {tab === "overview" && (
+              {tab === "overview" && roleIn("owner","admin","manager","cashier") && (
                 <button
                   className="primary new-invoice-button"
                   type="button"
@@ -2694,7 +2725,7 @@ export default function Home() {
           {tab === "invoices" && (
             <>
               <div className="two-column">
-                <section className="panel">
+                {roleIn("owner","admin","manager","cashier")&&<section className="panel">
                   <div className="panel-heading">
                     <div>
                       <h2>Create invoice</h2>
@@ -3002,7 +3033,7 @@ export default function Home() {
                       </p>
                     )}
                   </form>
-                </section>
+                </section>}
                 <section className="panel insight">
                   <div className="panel-heading">
                     <div>
@@ -3136,8 +3167,8 @@ export default function Home() {
                       Customer has agreed to WhatsApp messages
                     </label>
                     <button className="primary" disabled={busy}>
-                      Add customer →
-                    </button>
+                    Add customer →
+                  </button>
                   </form>
                 </section>
                 <section className="panel insight">
@@ -3283,7 +3314,7 @@ export default function Home() {
                 <form className="panel form-grid" onSubmit={event=>{event.preventDefault();void run(()=>updateCustomerCredit(selectedCustomerId,event.currentTarget));}}><div className="full"><h2>Credit terms · {customerLedger.customer.name}</h2></div><label>Credit days<input name="creditDays" type="number" min="0" max="365" defaultValue={customerLedger.customer.credit_days}/></label><label>Credit limit (₹)<input name="creditLimit" type="number" min="0" step="0.01" defaultValue={(Number(customerLedger.customer.credit_limit_minor)/100).toFixed(2)}/></label><button className="secondary">Save credit terms</button><button className="secondary" type="button" onClick={()=>void downloadWorkbook("customer-ledger")}>Export ledger</button></form>
                 <form className="panel form-grid customer-collection-form" onSubmit={collectCustomerPayment}><input type="hidden" name="customerId" value={selectedCustomerId}/><div className="full"><h2>Record payment received</h2><p className="muted">Allocate to one or more invoices; any unallocated remainder is kept as an advance.</p></div><label>Receipt number<input name="receiptNumber" required maxLength={40} placeholder="RCPT-001"/></label><label>Amount (₹)<input name="amount" type="number" min="0.01" step="0.01" required/></label><label>Method<select name="paymentMode"><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank</option><option value="cheque">Cheque</option><option value="card">Card</option><option value="other">Other</option></select></label><label>Reference<input name="reference" maxLength={100}/></label><label>Received date<input name="receivedAt" type="date" defaultValue={localDateKey()} required/></label><label>Notes<input name="notes" maxLength={1000}/></label><div className="full allocation-list"><strong>Allocate to pending invoices · optional</strong>{customerLedger.invoices.filter(invoice=>Number(invoice.pending_minor)>0).map(invoice=><label className="allocation-row" key={invoice.id}><input type="hidden" name="allocationInvoiceId" value={invoice.id}/><span><strong>{invoice.number}</strong><small>Due {invoiceDueLabel(invoice.due_at)} · balance {money(invoice.pending_minor,invoice.currency)}</small></span><input name="allocationAmount" type="number" min="0" step="0.01" max={(Number(invoice.pending_minor)/100).toFixed(2)} defaultValue="0.00"/></label>)}</div><button className="primary full" disabled={busy}>Save collection →</button></form>
                 <div className="table-wrap"><table className="data-table"><thead><tr><th>INVOICE</th><th>STATUS</th><th>INVOICE DATE</th><th>DUE</th><th>TOTAL</th><th>PAID</th><th>PENDING</th><th></th></tr></thead><tbody>{customerLedger.invoices.map(invoice=><tr key={invoice.id}><td>{invoice.number}</td><td>{invoice.status}</td><td>{invoice.issued_at?invoiceDueLabel(invoice.issued_at):"—"}</td><td>{invoiceDueLabel(invoice.due_at)}</td><td>{money(invoice.total_minor,invoice.currency)}</td><td>{money(invoice.paid_minor,invoice.currency)}</td><td>{money(invoice.pending_minor,invoice.currency)}</td><td>{Number(invoice.pending_minor)>0&&<button className="inline-link" type="button" onClick={()=>void makeReminder(selectedCustomerId,invoice.id)}>WhatsApp reminder</button>}</td></tr>)}</tbody></table>{!customerLedger.invoices.length&&<Empty label="No issued invoices" description="Issued invoices and collections will appear here."/>}</div>
-                <div className="table-wrap"><table className="data-table"><thead><tr><th>RECEIPT</th><th>DATE</th><th>MODE</th><th>AMOUNT</th><th>ALLOCATED</th><th>ADVANCE</th><th>REFERENCE</th><th>ACTIONS</th></tr></thead><tbody>{customerLedger.receipts.map(receipt=><tr key={receipt.id}><td>{receipt.receipt_number}</td><td>{invoiceDueLabel(receipt.received_at)}</td><td>{receipt.payment_mode}</td><td>{money(receipt.amount_minor,"INR")}</td><td>{money(receipt.allocated_minor,"INR")}</td><td>{money(receipt.advance_minor,"INR")}</td><td>{receipt.reference}</td><td>{Number(receipt.advance_minor)>0&&<><button className="inline-link" type="button" onClick={()=>void allocateCustomerAdvance(receipt)}>Allocate advance</button> · </>}<button className="inline-link" type="button" onClick={()=>void editCustomerReceipt(receipt)}>Edit amount</button> · <button className="inline-link" type="button" onClick={()=>void deleteCustomerReceipt(receipt.id)}>Delete</button></td></tr>)}</tbody></table>{!customerLedger.receipts.length&&<p className="muted">No customer receipts yet.</p>}</div>
+                <div className="table-wrap"><table className="data-table"><thead><tr><th>RECEIPT</th><th>DATE</th><th>MODE</th><th>AMOUNT</th><th>ALLOCATED</th><th>ADVANCE</th><th>REFERENCE</th><th>ACTIONS</th></tr></thead><tbody>{customerLedger.receipts.map(receipt=><tr key={receipt.id}><td>{receipt.receipt_number}</td><td>{invoiceDueLabel(receipt.received_at)}</td><td>{receipt.payment_mode}</td><td>{money(receipt.amount_minor,"INR")}</td><td>{money(receipt.allocated_minor,"INR")}</td><td>{money(receipt.advance_minor,"INR")}</td><td>{receipt.reference}</td><td>{Number(receipt.advance_minor)>0&&<><button className="inline-link" type="button" onClick={()=>void allocateCustomerAdvance(receipt)}>Allocate advance</button> · </>}{roleIn("owner","admin","manager")&&<><button className="inline-link" type="button" onClick={()=>void editCustomerReceipt(receipt)}>Edit amount</button> · </>}{roleIn("owner","admin")&&<button className="inline-link" type="button" onClick={()=>void deleteCustomerReceipt(receipt.id)}>Delete</button>}</td></tr>)}</tbody></table>{!customerLedger.receipts.length&&<p className="muted">No customer receipts yet.</p>}</div>
                 <section className="panel receivables-print-surface"><div className="panel-heading"><h2>Running ledger</h2><div className="button-row print-actions"><button className="secondary" type="button" onClick={()=>void downloadWorkbook("customer-ledger")}>Export Excel</button><button className="secondary" type="button" onClick={()=>window.print()}>Print / PDF</button></div></div><div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>ENTRY</th><th>DEBIT</th><th>CREDIT</th><th>RUNNING BALANCE</th></tr></thead><tbody>{customerLedger.entries.map((entry,index)=><tr key={`${entry.type}-${entry.id}-${index}`}><td>{invoiceDueLabel(entry.date)}</td><td>{entry.description}</td><td>{money(entry.debit_minor,"INR")}</td><td>{money(entry.credit_minor,"INR")}</td><td>{money(entry.running_balance_minor,"INR")}</td></tr>)}</tbody></table></div></section>
                 <section className="panel"><h2>WhatsApp reminder history</h2>{reminderHistory.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>TIME</th><th>INVOICE</th><th>MESSAGE</th><th>LINK</th></tr></thead><tbody>{reminderHistory.map(row=><tr key={String(row.id)}><td>{new Date(String(row.created_at)).toLocaleString()}</td><td>{String(row.invoice_number)}</td><td>{String(row.message)}</td><td><a href={String(row.share_url)} target="_blank" rel="noreferrer">Open WhatsApp</a></td></tr>)}</tbody></table></div>:<p className="muted">Generated reminder links will appear here.</p>}</section>
               </>}
@@ -3304,8 +3335,23 @@ export default function Home() {
             <section className="panel"><div className="panel-heading"><div><h2>Import history</h2><p className="muted">Recent imports for this workspace.</p></div><button className="secondary" type="button" onClick={()=>void api<ImportHistory[]>("/imports/history").then(setImportHistory).catch(error=>setMessage(error.message))}>Refresh history</button></div><div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>TYPE</th><th>FILE</th><th>ROWS</th><th>IMPORTED</th><th>SKIPPED</th><th>ERRORS</th><th>BY</th><th></th></tr></thead><tbody>{importHistory.map(batch=><tr key={batch.id}><td>{new Date(batch.created_at).toLocaleString()}</td><td>{batch.import_type}</td><td>{batch.file_name}</td><td>{batch.total_rows}</td><td>{batch.success_count}</td><td>{batch.skipped_count}</td><td>{batch.error_count}</td><td>{batch.imported_by||"—"}</td><td>{batch.error_count+batch.skipped_count>0&&<button className="inline-link" type="button" onClick={()=>void downloadImportErrors(batch.id)}>Download errors</button>}</td></tr>)}</tbody></table>{!importHistory.length&&<p className="muted">Completed imports will appear here.</p>}</div></section>
             <section className="panel"><div className="panel-heading"><div><h2>Export and workspace backup</h2><p className="muted">Exports include records in the signed-in workspace only. Backup downloads one Excel workbook with separate sheets.</p></div></div><div className="form-grid"><label>From date<input type="date" value={exportFrom} onChange={event=>setExportFrom(event.target.value)}/></label><label>To date<input type="date" value={exportTo} onChange={event=>setExportTo(event.target.value)}/></label><p className="muted">Date range applies to invoices and purchases.</p></div><div className="button-row export-actions">{[["products","Products + stock"],["customers","Customers + outstanding"],["suppliers","Suppliers + payable"],["invoices","Invoices"],["purchases","Purchases"],["stock-movements","Stock movements"],["customer-payments","Customer payments"],["supplier-payments","Supplier payments"]].map(([kind,label])=><button className="secondary" type="button" key={kind} onClick={()=>void downloadWorkbook(kind)}>Export {label}</button>)}</div><div className="backup-callout"><div><strong>Workspace backup</strong><p className="muted">Includes products, customers, suppliers, invoices, purchases, payments and stock movement history.</p><small>Last export / backup: {lastBackupAt?new Date(lastBackupAt).toLocaleString():"Not yet recorded on this device"}</small></div><button className="primary" type="button" onClick={()=>void downloadWorkbook("backup")}>Download full backup (.xlsx)</button></div></section>
           </>}
-          {tab === "team" && <section className="panel"><div className="panel-heading"><div><h2>Users and permissions</h2><p className="muted">Owners and admins can assign a role to an already registered account. Cost visibility and invoice cancellation can be granted separately.</p></div><button className="secondary" onClick={()=>void loadTeam()}>Refresh members</button></div><form className="form-grid" onSubmit={addTeamMember}><label>Registered user email<input name="email" type="email" required placeholder="staff@example.com"/></label><label>Role<select name="role"><option value="cashier">Cashier / Staff</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label><button className="primary" type="submit">Add or update member</button></form><div className="table-wrap"><table className="data-table"><thead><tr><th>MEMBER</th><th>ROLE</th><th>VIEW COST / PROFIT</th><th>CANCEL INVOICES</th></tr></thead><tbody>{workspaceMembers.map(m=><tr key={m.user_id}><td>{m.email}</td><td><select value={m.role} onChange={e=>void updateMember(m,"role",e.target.value)}><option value="owner">Owner</option><option value="admin">Admin</option><option value="manager">Manager</option><option value="cashier">Cashier / Staff</option></select></td><td><input type="checkbox" checked={m.can_view_cost} onChange={e=>void updateMember(m,"canViewCost",e.target.checked)}/></td><td><input type="checkbox" checked={m.can_delete_invoices} onChange={e=>void updateMember(m,"canDeleteInvoices",e.target.checked)}/></td></tr>)}</tbody></table>{!workspaceMembers.length&&<button className="secondary" onClick={()=>void loadTeam()}>Load workspace members</button>}</div><h3>Recent audit activity</h3>{auditEntries.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>TIME</th><th>USER</th><th>EVENT</th><th>ENTITY</th></tr></thead><tbody>{auditEntries.map(a=><tr key={a.id}><td>{new Date(a.created_at).toLocaleString()}</td><td>{a.actor_email||"System"}</td><td>{a.action.replaceAll("_"," ")}</td><td>{a.entity_type}</td></tr>)}</tbody></table></div>:<p className="muted">Invoice create, edit, issue, cancellation, role changes and manual stock adjustments are recorded here.</p>}</section>}
-          {tab === "core-reports" && <section className="panel"><div className="panel-heading"><div><h2>Core reports</h2><p className="muted">Sales, stock value, customer receivables and supplier payables for this workspace.</p></div><button className="primary" onClick={()=>void loadCoreReport()}>Refresh reports</button></div>{coreReport&&<><h3>Daily sales</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>CURRENCY</th><th>INVOICES</th><th>SALES</th></tr></thead><tbody>{coreReport.sales.map((x,i)=><tr key={i}><td>{x.date.slice(0,10)}</td><td>{x.currency}</td><td>{x.invoice_count}</td><td>{money(x.sales_minor,x.currency)}</td></tr>)}</tbody></table>{!coreReport.sales.length&&<Empty label="No sales in this period" description="Issued invoices will appear here."/>}</div><h3>Stock value and low stock</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>PRODUCT</th><th>STOCK</th><th>REORDER</th><th>VALUE</th><th>STATUS</th></tr></thead><tbody>{coreReport.stock.map(x=><tr key={x.sku}><td>{x.name}</td><td>{x.stock_on_hand} {x.unit}</td><td>{x.reorder_level}</td><td>{money(x.stock_value_minor,"INR")}</td><td>{x.low_stock?"Low stock":"Healthy"}</td></tr>)}</tbody></table></div><div className="two-column"><div><h3>Profit by currency</h3>{coreReport.profit.length?coreReport.profit.map((x,i)=><p key={i}>{x.currency}: {money(x.profit_minor,x.currency)} profit · Sales {money(x.sales_minor,x.currency)} vs cost {money(x.cost_minor,x.currency)}</p>):<p className="muted">Purchase-price permission is required to view profit.</p>}</div><div><h3>Customer pending</h3>{coreReport.receivables.map((x,i)=><p key={i}>{x.customer}: {money(x.pending_minor,x.currency)}</p>)}</div><div><h3>Supplier pending</h3>{coreReport.payables.map((x,i)=><p key={i}>{x.supplier}: {money(x.pending_minor,x.currency)}</p>)}</div></div></>}</section>}
+          {tab === "team" && <section className="panel">
+            <div className="panel-heading"><div><h2>Users, permissions &amp; audit</h2><p className="muted">Invite staff with workspace-scoped roles. Role changes and deactivation apply to active sessions immediately.</p></div><button className="secondary" type="button" onClick={()=>void loadTeam()}>Refresh</button></div>
+            <form className="form-grid" onSubmit={inviteWorkspaceUser}>
+              <label>Email<input name="email" type="email" placeholder="staff@example.com"/></label>
+              <label>Phone (optional)<input name="phoneE164" type="tel" placeholder="+919876543210"/></label>
+              <label>Role<select name="role"><option value="cashier">Cashier / Billing Staff</option><option value="inventory_staff">Inventory Staff</option><option value="manager">Manager</option><option value="accountant">Accountant</option><option value="viewer">Viewer</option>{permissions.role==="owner"&&<option value="admin">Admin</option>}</select></label>
+              <button className="primary" type="submit">Create invitation</button>
+            </form>
+            {inviteLink&&<div className="backup-callout"><div><strong>Invitation link</strong><p className="muted">This link expires after seven days and can be accepted once.</p><code>{inviteLink}</code></div><button className="secondary" type="button" onClick={()=>void navigator.clipboard?.writeText(inviteLink).then(()=>setMessage("Invitation link copied."))}>Copy link</button></div>}
+            <h3>Workspace members</h3>
+            <div className="table-wrap"><table className="data-table"><thead><tr><th>MEMBER</th><th>ROLE</th><th>COST / PROFIT</th><th>INVOICE CANCEL</th><th>ACCESS</th><th></th></tr></thead><tbody>{workspaceMembers.map(m=><tr key={m.user_id}><td>{m.email}<small>{m.phone_e164||""}</small></td><td><select value={m.role} disabled={m.role==="owner"&&permissions.role!=="owner"} onChange={e=>void updateMember(m,"role",e.target.value)}><option value="owner" disabled={permissions.role!=="owner"}>Owner</option><option value="admin">Admin</option><option value="manager">Manager</option><option value="cashier">Cashier / Billing Staff</option><option value="inventory_staff">Inventory Staff</option><option value="accountant">Accountant</option><option value="viewer">Viewer</option></select></td><td><input aria-label={`Cost visibility for ${m.email}`} type="checkbox" checked={m.can_view_cost} disabled={!m.is_active} onChange={e=>void updateMember(m,"canViewCost",e.target.checked)}/></td><td><input aria-label={`Invoice cancellation for ${m.email}`} type="checkbox" checked={m.can_delete_invoices} disabled={!m.is_active} onChange={e=>void updateMember(m,"canDeleteInvoices",e.target.checked)}/></td><td>{m.is_active?"Active":"Deactivated"}</td><td><button className="secondary" type="button" onClick={()=>void updateMember(m,"isActive",!m.is_active)}>{m.is_active?"Deactivate":"Reactivate"}</button></td></tr>)}</tbody></table>{!workspaceMembers.length&&<p className="muted">No members loaded yet.</p>}</div>
+            <h3>Pending and recent invitations</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>INVITED TO</th><th>ROLE</th><th>STATUS</th><th>EXPIRES</th><th>CREATED</th></tr></thead><tbody>{workspaceInvites.map(invite=><tr key={invite.id}><td>{invite.email||invite.phone_e164}</td><td>{invite.role.replaceAll("_"," ")}</td><td>{invite.accepted_at?"Accepted":new Date(invite.expires_at)<new Date()?"Expired":"Pending"}</td><td>{new Date(invite.expires_at).toLocaleString()}</td><td>{new Date(invite.created_at).toLocaleString()}</td></tr>)}</tbody></table>{!workspaceInvites.length&&<p className="muted">Invitations you create appear here.</p>}</div>
+            <div className="panel-heading"><div><h3>Append-only audit log</h3><p className="muted">Entries cannot be edited or removed from the application.</p></div></div>
+            <div className="form-grid"><label>User<select value={auditUserFilter} onChange={e=>setAuditUserFilter(e.target.value)}><option value="">All users</option>{workspaceMembers.map(m=><option key={m.user_id} value={m.user_id}>{m.email}</option>)}</select></label><label>Action<select value={auditActionFilter} onChange={e=>setAuditActionFilter(e.target.value)}><option value="">All actions</option>{[...new Set(auditEntries.map(a=>a.action))].sort().map(action=><option key={action} value={action}>{action.replaceAll("_"," ")}</option>)}</select></label><label>From<input type="date" value={auditFromFilter} onChange={e=>setAuditFromFilter(e.target.value)}/></label><label>To<input type="date" value={auditToFilter} onChange={e=>setAuditToFilter(e.target.value)}/></label><button className="secondary" type="button" onClick={()=>void loadTeam()}>Apply audit filters</button></div>
+            {auditEntries.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>TIME</th><th>USER</th><th>EVENT</th><th>ENTITY</th><th>DETAILS</th></tr></thead><tbody>{auditEntries.map(a=><tr key={a.id}><td>{new Date(a.created_at).toLocaleString()}</td><td>{a.actor_email||"System"}</td><td>{a.action.replaceAll("_"," ")}</td><td>{a.entity_type}</td><td><code>{JSON.stringify(a.details)}</code></td></tr>)}</tbody></table></div>:<p className="muted">No audit events match these filters.</p>}
+          </section>}
+          {tab === "core-reports" && <section className="panel"><div className="panel-heading"><div><h2>Core reports</h2><p className="muted">Sales, stock value, customer receivables and supplier payables for this workspace.</p></div><button className="primary" onClick={()=>void loadCoreReport()}>Refresh reports</button></div>{coreReport&&<><h3>Daily sales</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>CURRENCY</th><th>INVOICES</th><th>SALES</th></tr></thead><tbody>{coreReport.sales.map((x,i)=><tr key={i}><td>{x.date.slice(0,10)}</td><td>{x.currency}</td><td>{x.invoice_count}</td><td>{money(x.sales_minor,x.currency)}</td></tr>)}</tbody></table>{!coreReport.sales.length&&<Empty label="No sales in this period" description="Issued invoices will appear here."/>}</div><h3>Stock value and low stock</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>PRODUCT</th><th>STOCK</th><th>REORDER</th>{permissions.canViewCost&&<th>VALUE</th>}<th>STATUS</th></tr></thead><tbody>{coreReport.stock.map(x=><tr key={x.sku}><td>{x.name}</td><td>{x.stock_on_hand} {x.unit}</td><td>{x.reorder_level}</td>{permissions.canViewCost&&<td>{money(x.stock_value_minor||"0","INR")}</td>}<td>{x.low_stock?"Low stock":"Healthy"}</td></tr>)}</tbody></table></div><div className="two-column"><div><h3>Profit by currency</h3>{(coreReport.profit||[]).length?(coreReport.profit||[]).map((x,i)=><p key={i}>{x.currency}: {money(x.profit_minor,x.currency)} profit · Sales {money(x.sales_minor,x.currency)} vs cost {money(x.cost_minor,x.currency)}</p>):<p className="muted">Purchase-price permission is required to view profit.</p>}</div><div><h3>Customer pending</h3>{coreReport.receivables.map((x,i)=><p key={i}>{x.customer}: {money(x.pending_minor,x.currency)}</p>)}</div><div><h3>Supplier pending</h3>{coreReport.payables.map((x,i)=><p key={i}>{x.supplier}: {money(x.pending_minor,x.currency)}</p>)}</div></div></>}</section>}
           {tab === "accounts" && (
             <>
               <div className="two-column">
@@ -3409,7 +3455,7 @@ export default function Home() {
                     <span className="panel-icon">＋</span>
                   </div>
                   <div className="inventory-shared-master-actions">
-                    <button className="primary" type="button" onClick={() => { setProductEditing(null); setShowProductForm(true); }}>＋ Add a product</button>
+                    {roleIn("owner","admin","manager","inventory_staff")&&<button className="primary" type="button" onClick={() => { setProductEditing(null); setShowProductForm(true); }}>＋ Add a product</button>}
                     <span className="muted">One product record, one stock balance, shared across both tools.</span>
                   </div>
                 </section>
@@ -3422,7 +3468,7 @@ export default function Home() {
                     </div>
                     <span className="panel-icon">↕</span>
                   </div>
-                  <form className="form-grid" onSubmit={recordInventoryMovement}>
+                  {roleIn("owner","admin","manager","inventory_staff")&&<form className="form-grid" onSubmit={recordInventoryMovement}>
                     <label className="full">
                       Product
                       <select name="productId" defaultValue="" required>
@@ -3472,7 +3518,7 @@ export default function Home() {
                     {!inventoryProducts.some((product) => product.is_active) && (
                       <p className="hint full">Add a product before recording stock.</p>
                     )}
-                  </form>
+                  </form>}
                 </section>
               </div>
 
@@ -3520,7 +3566,7 @@ export default function Home() {
                               {product.stock_on_hand < 0 ? "Negative stock" : lowStock ? "Low stock" : "In stock"}
                             </span>
                           </td>
-                          <td><button className="secondary-action" type="button" onClick={() => { setProductEditing(product); setShowProductForm(true); }}>Edit</button></td>
+                          <td>{roleIn("owner","admin","manager","inventory_staff")&&<button className="secondary-action" type="button" onClick={() => { setProductEditing(product); setShowProductForm(true); }}>Edit</button>}</td>
                         </tr>
                       );
                     })}
@@ -3534,14 +3580,14 @@ export default function Home() {
                 )}
               </div>
 
-              <section className="panel inventory-workspace-settings">
+              {roleIn("owner","admin")&&<section className="panel inventory-workspace-settings">
                 <div><h2>Workspace stock policy</h2><p className="muted">Drafts do not reserve or reduce stock. This setting is checked when an invoice is issued.</p></div>
                 <label className="setting-toggle"><input type="checkbox" checked={inventorySettings.allow_negative_stock} disabled={busy} onChange={(event) => setAllowNegativeStock(event.target.checked)} /><span><strong>Allow negative stock</strong><small>When off, issuing or editing an invoice that exceeds stock is blocked.</small></span></label>
-              </section>
-              <section className="panel inventory-demo-panel">
+              </section>}
+              {roleIn("owner","admin","manager","inventory_staff")&&<section className="panel inventory-demo-panel">
                 <div><h2>Trial sample data</h2><p className="muted">Sample products are labelled SAMPLE and are kept separate from customer-created products. Removing them is blocked once an invoice uses them.</p></div>
                 <div>{inventorySettings.sample_data_loaded_at ? <><span className="badge paid">Sample products loaded</span><button className="secondary-action" type="button" disabled={busy} onClick={removeSampleData}>Remove unused sample data</button></> : <button className="secondary-action" type="button" disabled={busy} onClick={loadSampleData}>Load sample data</button>}</div>
-              </section>
+              </section>}
 
               {showProductForm && (
                 <div className="modal-backdrop" onMouseDown={() => { setShowProductForm(false); setProductEditing(null); }}>
@@ -4766,12 +4812,12 @@ export default function Home() {
                 Generated by Velrona One · Billing ERP
               </footer>
             </article>
-            {(selected.status === "draft" || selected.status === "issued") && Number(selected.paid_minor) === 0 && !invoiceEditMode && (
+            {roleIn("owner","admin","manager") && (selected.status === "draft" || selected.status === "issued") && Number(selected.paid_minor) === 0 && !invoiceEditMode && (
               <button className="secondary-action" type="button" onClick={() => setInvoiceEditMode(true)}>
                 Edit invoice items
               </button>
             )}
-            {invoiceEditMode && (selected.status === "draft" || selected.status === "issued") && (
+            {roleIn("owner","admin","manager") && invoiceEditMode && (selected.status === "draft" || selected.status === "issued") && (
               <form className="panel invoice-edit-panel" onSubmit={(event) => updateInvoiceLines(event, selected)}>
                 <div className="panel-heading"><div><h3>Edit invoice items</h3><p className="muted">Finalized invoice edits reverse old stock and apply the new quantities in the same transaction.</p></div></div>
                 {selected.lines.map((line, index) => {
@@ -4788,7 +4834,7 @@ export default function Home() {
                 <div className="invoice-edit-actions"><button className="primary" disabled={busy}>Save invoice changes</button><button className="secondary-action" type="button" onClick={() => setInvoiceEditMode(false)}>Discard</button></div>
               </form>
             )}
-            {(selected.status === "draft" || selected.status === "issued") && Number(selected.paid_minor) === 0 && (
+            {permissions.canDeleteInvoices && (selected.status === "draft" || selected.status === "issued") && Number(selected.paid_minor) === 0 && (
               <button className="secondary-action invoice-cancel-action" type="button" disabled={busy} onClick={() => cancelInvoice(selected.id)}>
                 Cancel invoice and restore stock
               </button>
@@ -4983,7 +5029,7 @@ export default function Home() {
                 )}
               </div>
             </section>
-            {selected.status === "issued" && (
+            {roleIn("owner","admin","manager","cashier") && selected.status === "issued" && (
               <form
                 className="payment-form"
                 onSubmit={(event) => recordPayment(event, selected.id)}

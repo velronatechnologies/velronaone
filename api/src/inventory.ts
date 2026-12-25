@@ -53,15 +53,16 @@ export class InventoryController {
       [req.principal.organizationId, body.allowNegativeStock],
     );
     if (!result.rowCount) throw new NotFoundException("Workspace not found");
+    await query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,details) VALUES($1,$2,'workspace_settings_changed','organization',$3)",[req.principal.organizationId,req.principal.userId,JSON.stringify({allowNegativeStock:body.allowNegativeStock})]);
     return result.rows[0];
   }
 
   @Get("inventory/products")
   async products(@Req() req: AuthedRequest) {
-    return (
+    const rows=(
       await query(
         `SELECT p.id,p.sku,p.name,p.category,p.hsn_code,p.gst_rate_bps,p.unit,
-          p.sale_price_minor,${req.principal.canViewCost ? "p.cost_price_minor" : "NULL::bigint AS cost_price_minor"},p.reorder_level,p.opening_stock,
+          p.sale_price_minor,${req.principal.canViewCost ? "p.cost_price_minor," : ""}p.reorder_level,p.opening_stock,
           p.is_active,p.is_sample,p.created_at,
           COALESCE(SUM(m.quantity_delta),0)::integer AS stock_on_hand
          FROM inventory.products p
@@ -72,6 +73,7 @@ export class InventoryController {
         [req.principal.organizationId],
       )
     ).rows;
+    return req.principal.canViewCost?rows:rows.map(({cost_price_minor:_hidden,...product})=>product);
   }
 
   @Get("inventory/movements")
@@ -171,7 +173,9 @@ export class InventoryController {
             referenceType: "product_opening",
             referenceId: product.id,
           });
-        return { ...product, cost_price_minor: req.principal.canViewCost ? product.cost_price_minor : null, stock_on_hand: openingStock };
+        await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'product_created','product',$3,$4)",[req.principal.organizationId,req.principal.userId,product.id,JSON.stringify({sku,name:body.name,salePriceMinor:salePrice})]);
+        const {cost_price_minor:_cost,...safeProduct}=product;
+        return { ...safeProduct,...(req.principal.canViewCost?{cost_price_minor:product.cost_price_minor}:{}),stock_on_hand:openingStock };
       });
     } catch (error) {
       duplicate(error);
@@ -218,6 +222,8 @@ export class InventoryController {
       throw new BadRequestException("Check the product details and enter valid non-negative values.");
     try {
       return await transaction(async (client) => {
+        const before=(await client.query<{sale_price_minor:string;cost_price_minor:string}>("SELECT sale_price_minor,cost_price_minor FROM inventory.products WHERE organization_id=$1 AND id=$2 FOR UPDATE",[req.principal.organizationId,id])).rows[0];
+        if(!before)throw new NotFoundException("Product not found");
         const result = await client.query(
           `UPDATE inventory.products SET
              sku=COALESCE($3,sku),name=COALESCE($4,name),
@@ -247,13 +253,14 @@ export class InventoryController {
           ],
         );
         if (!result.rowCount) throw new NotFoundException("Product not found");
+        if((body.salePriceMinor!==undefined&&String(body.salePriceMinor)!==before.sale_price_minor)||(body.costPriceMinor!==undefined&&String(body.costPriceMinor)!==before.cost_price_minor))await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'product_price_changed','product',$3,$4)",[req.principal.organizationId,req.principal.userId,id,JSON.stringify({salePriceChanged:body.salePriceMinor!==undefined&&String(body.salePriceMinor)!==before.sale_price_minor,costPriceChanged:body.costPriceMinor!==undefined&&String(body.costPriceMinor)!==before.cost_price_minor})]);
         await client.query(
           `UPDATE core.organizations SET sample_data_loaded_at=CASE
              WHEN EXISTS(SELECT 1 FROM inventory.products WHERE organization_id=$1 AND is_sample=true)
              THEN sample_data_loaded_at ELSE NULL END WHERE id=$1`,
           [req.principal.organizationId],
         );
-        return { ...result.rows[0], cost_price_minor: req.principal.canViewCost ? result.rows[0].cost_price_minor : null };
+        const {cost_price_minor:_cost,...safeProduct}=result.rows[0];return { ...safeProduct,...(req.principal.canViewCost?{cost_price_minor:result.rows[0].cost_price_minor}:{}) };
       });
     } catch (error) {
       duplicate(error);

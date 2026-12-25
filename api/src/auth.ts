@@ -11,9 +11,11 @@ import {
   Patch,
   Req,
   UnauthorizedException,
+  HttpException,
   UseGuards,
 } from "@nestjs/common";
 import {
+  createHash,
   randomBytes,
   scrypt as scryptCallback,
   timingSafeEqual,
@@ -22,6 +24,7 @@ import { promisify } from "node:util";
 import { Request } from "express";
 import jwt from "jsonwebtoken";
 import { query, transaction } from "./db";
+import { enforcePermission, permissionFor } from "./permissions";
 
 const scrypt = promisify(scryptCallback);
 function requireJwtSecret(): string {
@@ -31,6 +34,18 @@ function requireJwtSecret(): string {
   return value;
 }
 const secret = requireJwtSecret();
+const rateWindows = new Map<string, { count: number; resetAt: number }>();
+function rateLimit(key: string, max: number, windowMs: number) {
+  const now = Date.now();
+  const current = rateWindows.get(key);
+  if (!current || current.resetAt <= now) {
+    rateWindows.set(key, { count: 1, resetAt: now + windowMs });
+    return;
+  }
+  current.count += 1;
+  if (current.count > max) throw new HttpException("Too many attempts. Please wait and try again.",429);
+}
+const hashInvite = (token: string) => createHash("sha256").update(token).digest("hex");
 
 export type Principal = {
   userId: string;
@@ -84,9 +99,10 @@ export class AuthGuard implements CanActivate {
       email: string;
       can_view_cost: boolean;
       can_delete_invoices: boolean;
+      is_active: boolean;
     }> (
       `
-      SELECT m.role, m.can_view_cost, m.can_delete_invoices, l.status, l.expires_at, u.email FROM core.memberships m
+      SELECT m.role,m.can_view_cost,m.can_delete_invoices,m.is_active,l.status,l.expires_at,u.email FROM core.memberships m
       JOIN core.licenses l ON l.organization_id = m.organization_id
       JOIN core.users u ON u.id = m.user_id
       WHERE m.user_id = $1 AND m.organization_id = $2`,
@@ -104,6 +120,7 @@ export class AuthGuard implements CanActivate {
     );
     if (
       !membership ||
+      !membership.is_active ||
       (!platformAdmin &&
         (membership.status === "suspended" ||
           membership.expires_at <= new Date()))
@@ -118,6 +135,8 @@ export class AuthGuard implements CanActivate {
       canViewCost: membership.can_view_cost || ["owner","admin"].includes(membership.role),
       canDeleteInvoices: membership.can_delete_invoices || ["owner","admin"].includes(membership.role),
     };
+    const permission = permissionFor(req.method, req.path);
+    if (permission) enforcePermission(req.principal.role, permission, req.principal);
     return true;
   }
 }
@@ -236,7 +255,8 @@ export class AuthController {
   }
 
   @Post("login")
-  async login(@Body() body: { email?: string; password?: string }) {
+  async login(@Req() req: Request, @Body() body: { email?: string; password?: string; organizationId?: string }) {
+    rateLimit(`login:${req.ip}`, 12, 15 * 60 * 1000);
     const result = await query<{
       id: string;
       password_hash: string;
@@ -244,9 +264,9 @@ export class AuthController {
     }>(
       `
       SELECT u.id, u.password_hash, m.organization_id FROM core.users u
-      JOIN core.memberships m ON m.user_id = u.id WHERE u.email = $1
+      JOIN core.memberships m ON m.user_id = u.id WHERE u.email = $1 AND m.is_active AND ($2::uuid IS NULL OR m.organization_id=$2)
       ORDER BY m.organization_id LIMIT 1`,
-      [body.email?.trim().toLowerCase()],
+      [body.email?.trim().toLowerCase(), body.organizationId || null],
     );
     const user = result.rows[0];
     if (
@@ -268,11 +288,48 @@ export class AuthController {
     return req.principal;
   }
 
+  @Get("workspaces")
+  @UseGuards(AuthGuard)
+  async workspaces(@Req() req: AuthedRequest) {
+    return (await query("SELECT o.id,o.name,o.trade_name,m.role FROM core.memberships m JOIN core.organizations o ON o.id=m.organization_id WHERE m.user_id=$1 AND m.is_active ORDER BY o.name",[req.principal.userId])).rows;
+  }
+
+  @Post("switch-workspace")
+  @UseGuards(AuthGuard)
+  async switchWorkspace(@Req() req: AuthedRequest, @Body() body: { organizationId?: string }) {
+    if (!body.organizationId) throw new BadRequestException("Choose a workspace you belong to.");
+    const result = await query("SELECT 1 FROM core.memberships WHERE user_id=$1 AND organization_id=$2 AND is_active",[req.principal.userId,body.organizationId]);
+    if (!result.rowCount) throw new UnauthorizedException("This account does not have active access to that workspace.");
+    return { token: tokenFor(req.principal.userId,body.organizationId), organizationId: body.organizationId };
+  }
+
+  @Post("accept-invite")
+  async acceptInvite(@Req() req: Request, @Body() body: { token?: string; email?: string; phoneE164?: string; password?: string }) {
+    rateLimit(`invite-accept:${req.ip}`, 10, 15 * 60 * 1000);
+    if (!body.token || body.token.length < 32 || !body.email?.trim() || !body.password || body.password.length < 12 || (body.phoneE164 && !/^\+[1-9]\d{7,14}$/.test(body.phoneE164))) throw new BadRequestException("Enter the invitation link, a valid email, and a password with at least 12 characters.");
+    const email=body.email.trim().toLowerCase();
+    const newPasswordHash=await hashPassword(body.password);
+    const accepted=await transaction(async client=>{
+      const invite=(await client.query<{id:string;organization_id:string;email:string|null;phone_e164:string|null;role:string}>("SELECT id,organization_id,email,phone_e164,role FROM core.workspace_invites WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>now() FOR UPDATE",[hashInvite(body.token!)])).rows[0];
+      if(!invite)throw new UnauthorizedException("This invitation is invalid, expired, or already used.");
+      if(invite.email&&invite.email!==email)throw new UnauthorizedException("Sign in with the email address this invitation was sent to.");
+      if(invite.phone_e164&&invite.phone_e164!==body.phoneE164)throw new UnauthorizedException("Use the phone number this invitation was sent to.");
+      let user=(await client.query<{id:string;password_hash:string}>("SELECT id,password_hash FROM core.users WHERE email=$1 FOR UPDATE",[email])).rows[0];
+      if(user){if(!(await verifyPassword(body.password!,user.password_hash)))throw new UnauthorizedException("The password is incorrect for this existing account.");}
+      else user=(await client.query<{id:string;password_hash:string}>("INSERT INTO core.users(email,password_hash,phone_e164) VALUES($1,$2,$3) RETURNING id,password_hash",[email,newPasswordHash,invite.phone_e164||body.phoneE164||null])).rows[0];
+      await client.query("INSERT INTO core.memberships(organization_id,user_id,role,is_active) VALUES($1,$2,$3,true) ON CONFLICT(organization_id,user_id) DO UPDATE SET role=CASE WHEN core.memberships.role='owner' THEN 'owner' ELSE EXCLUDED.role END,is_active=true",[invite.organization_id,user.id,invite.role]);
+      await client.query("UPDATE core.workspace_invites SET accepted_at=now(),accepted_by=$2 WHERE id=$1",[invite.id,user.id]);
+      await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'user_invite_accepted','membership',$2,$3)",[invite.organization_id,user.id,JSON.stringify({role:invite.role,inviteId:invite.id})]);
+      return {userId:user.id,organizationId:invite.organization_id};
+    });
+    return {...accepted,token:tokenFor(accepted.userId,accepted.organizationId)};
+  }
+
   @Get("organization")
   @UseGuards(AuthGuard)
   async organization(@Req() req: AuthedRequest) {
     const result = await query(
-      `SELECT name,trade_name,gstin,pan,billing_email,phone_e164,
+      `SELECT id,name,trade_name,gstin,pan,billing_email,phone_e164,
       address_line1,address_line2,city,state,postal_code,country_code,
       setup_completed_at,selected_module
       FROM core.organizations WHERE id=$1`,
@@ -328,7 +385,7 @@ export class AuthController {
         address_line1=$8,address_line2=$9,city=$10,state=$11,postal_code=$12,
         country_code=$13,setup_completed_at=COALESCE(setup_completed_at,now())
        WHERE id=$1
-       RETURNING name,trade_name,gstin,pan,billing_email,phone_e164,
+       RETURNING id,name,trade_name,gstin,pan,billing_email,phone_e164,
         address_line1,address_line2,city,state,postal_code,country_code,
         setup_completed_at,selected_module`,
       [req.principal.organizationId, name, body.tradeName?.trim() || null,
@@ -336,6 +393,7 @@ export class AuthController {
         body.addressLine2?.trim() || null, body.city.trim(), body.state.trim(),
         body.postalCode.trim(), countryCode],
     );
+    await query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,details) VALUES($1,$2,'workspace_settings_changed','organization',$3)",[req.principal.organizationId,req.principal.userId,JSON.stringify({fields:Object.keys(body)})]);
     return result.rows[0];
   }
 
@@ -355,6 +413,7 @@ export class AuthController {
     );
     if (!result.rowCount)
       throw new BadRequestException("Complete business setup first.");
+    await query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,details) VALUES($1,$2,'workspace_settings_changed','organization',$3)",[req.principal.organizationId,req.principal.userId,JSON.stringify({selectedModule:body.module})]);
     return result.rows[0];
   }
 }

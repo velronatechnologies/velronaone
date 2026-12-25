@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import jwt from 'jsonwebtoken';
 const base=process.env.API_URL||'http://127.0.0.1:3110';
 async function request(path,method='GET',body,token){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined});const data=await response.json();return {status:response.status,data};}
 const code=randomUUID().slice(0,8).toUpperCase();
@@ -14,13 +13,11 @@ const report=await request('/finance/reports/core','GET',undefined,token);assert
 const move=await request(`/inventory/products/${p.id}/movements`,'POST',{direction:'in',quantity:4,reason:'Import phase audit verification'},token);assert.equal(move.status,201,JSON.stringify(move.data));
 const edited=await request(`/finance/invoices/${invoice.data.id}`,'PATCH',{lines:[{productId:p.id,description:p.name,quantity:3,unitPriceMinor:50000,gstRateBps:1800}]},token);assert.equal(edited.status,200,JSON.stringify(edited.data));
 const audit=await request('/workspace/audit','GET',undefined,token);assert.equal(audit.status,200);assert.ok(audit.data.some(x=>x.action==='invoice_created'));assert.ok(audit.data.some(x=>x.action==='invoice_issued'));assert.ok(audit.data.some(x=>x.action==='invoice_edited'));assert.ok(audit.data.some(x=>x.action==='stock_adjusted'));
-const staff=await request('/auth/register','POST',{organizationName:`Staff workspace ${code}`,email:`staff-${code}@example.test`,password:'test-password-123456',gstNotRegistered:true,countryCode:'IN',addressLine1:'1 Test Road',city:'Bengaluru',state:'Karnataka',postalCode:'560001'});assert.equal(staff.status,201,JSON.stringify(staff.data));
-const added=await request('/workspace/members','POST',{email:`staff-${code}@example.test`,role:'cashier'},token);assert.equal(added.status,201,JSON.stringify(added.data));
-const memberToken=jwt.sign({organizationId:owner.data.organizationId},'local-test-secret-which-is-at-least-32-characters',{subject:staff.data.userId,expiresIn:'1h'});
-const staffProducts=await request('/inventory/products','GET',undefined,memberToken);assert.equal(staffProducts.status,200);assert.equal(staffProducts.data.find(x=>x.id===p.id).cost_price_minor,null);
+const invite=await request('/workspace/invites','POST',{email:`staff-${code}@example.test`,role:'cashier'},token);assert.equal(invite.status,201,JSON.stringify(invite.data));const inviteKey=new URL(invite.data.inviteLink).searchParams.get('invite');const accepted=await request('/auth/accept-invite','POST',{token:inviteKey,email:`staff-${code}@example.test`,password:'test-password-123456'});assert.equal(accepted.status,201,JSON.stringify(accepted.data));const memberToken=accepted.data.token;
+const staffProducts=await request('/inventory/products','GET',undefined,memberToken);assert.equal(staffProducts.status,200);assert.equal('cost_price_minor' in staffProducts.data.find(x=>x.id===p.id),false);
 assert.equal((await request('/finance/reports/core','GET',undefined,memberToken)).status,403);assert.equal((await request('/purchases','GET',undefined,memberToken)).status,403);assert.equal((await request('/supplier-payments','GET',undefined,memberToken)).status,403);
 assert.equal((await request('/finance/invoices/'+invoice.data.id+'/cancel','POST',undefined,memberToken)).status,403);
-await request(`/workspace/members/${staff.data.userId}`,'PATCH',{canDeleteInvoices:true,canViewCost:true},token);
+await request(`/workspace/members/${accepted.data.userId}`,'PATCH',{canDeleteInvoices:true,canViewCost:true},token);
 const allowedCancel=await request('/finance/invoices/'+invoice.data.id+'/cancel','POST',undefined,memberToken);assert.equal(allowedCancel.status,201,JSON.stringify(allowedCancel.data));const afterCancel=await request('/inventory/products','GET',undefined,token);assert.equal(afterCancel.data.find(x=>x.id===p.id).stock_on_hand,24);const finalAudit=await request('/workspace/audit','GET',undefined,token);assert.ok(finalAudit.data.some(x=>x.action==='invoice_cancelled'));
 console.log('PASS NEXT PHASE 1: Excel/CSV import accepts valid rows and reports duplicate row errors; product opening stock uses ledger.');
 console.log('PASS NEXT PHASE 2: Daily sales, stock value, profit and low stock reporting use workspace data; audit entries record invoice and stock activity.');

@@ -12,6 +12,7 @@ import { ReceivablesController } from "./receivables";
 import { ImportsController } from "./imports";
 import { CoreReportsController } from "./core-reports";
 import { WorkspaceAdminController } from "./workspace-admin";
+import { ExportsController } from "./exports";
 import { query } from "./db";
 import {
   PlatformOrganizationController,
@@ -41,6 +42,7 @@ class HealthController {
     ImportsController,
     CoreReportsController,
     WorkspaceAdminController,
+    ExportsController,
     WhatsAppController,
     WhatsAppContactController,
     WhatsAppStatusController,

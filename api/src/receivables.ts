@@ -77,6 +77,7 @@ export class ReceivablesController {
       const invoices=await this.lockAndValidateInvoices(client,org,old.customer_id,body.allocations!,this.invoiceIds(body.allocations!));
       await client.query("UPDATE finance.customer_receipts SET amount_minor=$3,payment_mode=$4,reference=$5,received_at=$6,notes=$7,updated_at=now() WHERE organization_id=$1 AND id=$2",[org,id,body.amountMinor,body.paymentMode,body.reference!.trim(),body.receivedAt,body.notes?.trim()||null]);
       await this.insertAllocations(client,org,id,{...next,allocations:body.allocations},invoices,req.principal.userId);
+      await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'customer_payment_edited','customer_receipt',$3,$4)",[org,req.principal.userId,id,JSON.stringify({amountMinor:body.amountMinor,allocationCount:body.allocations!.length})]);
       return{id,receiptNumber:old.receipt_number,amountMinor:body.amountMinor,allocationCount:body.allocations!.length};
     }).catch((error:unknown)=>{if((error as{code?:string}).code==="23505")throw new ConflictException("Receipt reference already exists for this invoice.");throw error;});
   }
@@ -87,7 +88,7 @@ export class ReceivablesController {
       const found=await client.query<{id:string}>("SELECT id FROM finance.customer_receipts WHERE organization_id=$1 AND id=$2 FOR UPDATE",[org,id]);if(!found.rowCount)throw new NotFoundException("Receipt not found.");
       const links=await client.query<{invoice_id:string}>("SELECT invoice_id FROM finance.customer_payment_allocations WHERE organization_id=$1 AND receipt_id=$2 ORDER BY invoice_id",[org,id]);
       await client.query("DELETE FROM finance.payments WHERE organization_id=$1 AND receipt_id=$2",[org,id]);await client.query("DELETE FROM finance.customer_payment_allocations WHERE organization_id=$1 AND receipt_id=$2",[org,id]);await client.query("DELETE FROM finance.customer_receipts WHERE organization_id=$1 AND id=$2",[org,id]);
-      for(const row of links.rows)await this.recalculateInvoice(client,org,row.invoice_id);return{deleted:true,id};
+      for(const row of links.rows)await this.recalculateInvoice(client,org,row.invoice_id);await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'customer_payment_deleted','customer_receipt',$3,$4)",[org,req.principal.userId,id,JSON.stringify({affectedInvoices:links.rows.length})]);return{deleted:true,id};
     });
   }
 

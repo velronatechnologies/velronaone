@@ -1,0 +1,83 @@
+import { ForbiddenException } from "@nestjs/common";
+import type { Principal } from "./auth";
+
+export type Permission =
+  | "billing.view" | "billing.create" | "billing.edit" | "billing.cancel" | "billing.payment" | "billing.outstanding"
+  | "inventory.view" | "inventory.product.manage" | "inventory.adjust" | "inventory.cost"
+  | "purchase.view" | "purchase.create" | "purchase.edit" | "purchase.cancel" | "purchase.payment" | "purchase.payable"
+  | "reports.sales" | "reports.profit" | "reports.gst" | "reports.export"
+  | "settings.users" | "settings.workspace" | "settings.import" | "settings.backup" | "records.delete";
+
+const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete"];
+const base: Record<string, Permission[]> = {
+  owner: all,
+  admin: all,
+  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","reports.sales","reports.gst","reports.export"],
+  cashier: ["billing.view","billing.create","billing.payment","inventory.view"],
+  inventory_staff: ["inventory.view","inventory.product.manage","inventory.adjust"],
+  accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","reports.sales","reports.profit","reports.gst","reports.export"],
+  viewer: ["billing.view","billing.outstanding","inventory.view","purchase.view","purchase.payable","reports.sales"],
+};
+
+export function roleHas(role: string, permission: Permission, principal?: Principal): boolean {
+  if (principal?.platformAdmin || role === "owner" || role === "admin") return true;
+  if (permission === "inventory.cost" || permission === "reports.profit") return Boolean(principal?.canViewCost);
+  if (permission === "billing.cancel" || permission === "purchase.cancel" || permission === "records.delete") return Boolean(principal?.canDeleteInvoices) && (permission !== "records.delete");
+  return (base[role] || []).includes(permission);
+}
+
+export function permissionFor(method: string, rawPath: string): Permission | null {
+  const path = rawPath.split("?")[0].replace(/\/$/, "") || "/";
+  if (path === "/auth/me" || path === "/auth/workspaces" || path === "/auth/switch-workspace") return null;
+  if (path === "/auth/organization") return method === "GET" ? null : "settings.workspace";
+  if (path === "/auth/module") return "settings.workspace";
+  if (path.startsWith("/workspace/members") || path.startsWith("/workspace/invites")) return "settings.users";
+  if (path === "/workspace/audit") return "settings.users";
+  if (path.startsWith("/imports/")) return "settings.import";
+  if (path.startsWith("/exports/")) return "reports.export";
+  if (path === "/finance/reports/core") return "reports.sales";
+  if (path === "/finance/reports/gst" || path === "/purchase-reports") return "reports.gst";
+  if (path === "/finance/reports/outstanding" || path === "/finance/reports/customer-outstanding" || path === "/finance/payment-reminders" || path === "/customers" || /^\/customers\/[^/]+\/ledger$/.test(path) || /^\/customers\/[^/]+\/invoices\/[^/]+\/reminder-link$/.test(path)) return "billing.outstanding";
+  if (path === "/finance/reports/collections") return "reports.sales";
+  if (path === "/finance/dashboard/summary") return "billing.outstanding";
+  if (path === "/finance/customer-receipts") return method === "POST" ? "billing.payment" : "billing.outstanding";
+  if (/^\/finance\/customer-receipts\/[^/]+$/.test(path)) return method === "DELETE" ? "records.delete" : "billing.edit";
+  if (path === "/finance/credit-control") return method === "PATCH" ? "settings.workspace" : "billing.outstanding";
+  if (path.startsWith("/finance/invoices")) {
+    if (/\/cancel$/.test(path)) return "billing.cancel";
+    if (/\/payments$/.test(path)) return "billing.payment";
+    if (/\/issue$/.test(path)) return "billing.create";
+    if (/\/credit-notes$/.test(path)) return "billing.edit";
+    if (/\/share-link$/.test(path)) return "billing.view";
+    return method === "GET" ? "billing.view" : method === "POST" ? "billing.create" : "billing.edit";
+  }
+  if (path === "/finance/credit-notes") return "billing.view";
+  if (path.startsWith("/finance/recurring")) return method === "GET" ? "billing.view" : method === "POST" && /run-due$/.test(path) ? "billing.create" : method === "POST" ? "billing.create" : "billing.edit";
+  if (path === "/finance/accounts") return method === "GET" ? "reports.sales" : "settings.workspace";
+  if (path === "/parties") return method === "GET" ? "billing.view" : method === "POST" ? "billing.create" : "billing.edit";
+  if (/^\/parties\/[^/]+\/whatsapp-consent$/.test(path)) return "billing.edit";
+  if (path.startsWith("/inventory/")) {
+    if (/\/movements$/.test(path)) return method === "GET" ? "inventory.view" : "inventory.adjust";
+    if (path === "/inventory/settings") return method === "GET" ? "inventory.view" : "settings.workspace";
+    if (path.startsWith("/inventory/sample-data")) return "inventory.product.manage";
+    if (path === "/inventory/products") return method === "GET" ? "inventory.view" : "inventory.product.manage";
+    if (/^\/inventory\/products\/[^/]+$/.test(path)) return method === "GET" ? "inventory.view" : "inventory.product.manage";
+    return "inventory.view";
+  }
+  if (path === "/supplier-payables" || path === "/purchase-summary" || /^\/suppliers\/[^/]+\/ledger$/.test(path)) return "purchase.payable";
+  if (path === "/supplier-payments") return method === "POST" ? "purchase.payment" : "purchase.payable";
+  if (path === "/suppliers") return method === "GET" ? "purchase.view" : "purchase.create";
+  if (/^\/suppliers\/[^/]+$/.test(path)) return method === "GET" ? "purchase.view" : "purchase.edit";
+  if (path === "/purchases") return method === "GET" ? "purchase.view" : "purchase.create";
+  if (path.startsWith("/purchases/")) {
+    if (/\/cancel$/.test(path)) return "purchase.cancel";
+    if (/\/(confirm)$/.test(path)) return "purchase.create";
+    return method === "GET" ? "purchase.view" : "purchase.edit";
+  }
+  if (path.startsWith("/finance/whatsapp") || path.startsWith("/whatsapp/")) return "settings.workspace";
+  return null;
+}
+
+export function enforcePermission(role: string, permission: Permission, principal: Principal) {
+  if (!roleHas(role, permission, principal)) throw new ForbiddenException("You don't have permission to perform this action.");
+}
