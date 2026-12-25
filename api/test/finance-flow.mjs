@@ -14,9 +14,9 @@ async function request(path, method = 'GET', body, token) {
 }
 
 const id = randomUUID();
-const owner = await request('/auth/register', 'POST', { organizationName: 'Finance test A', email: `a-${id}@example.test`, password: 'test-password-123456' });
+const owner = await request('/auth/register', 'POST', { organizationName: 'Finance test A', email: `a-${id}@example.test`, password: 'test-password-123456', gstNotRegistered: true, countryCode: 'IN', addressLine1: '1 Test Street', city: 'Chennai', state: 'Tamil Nadu', postalCode: '600001' });
 assert.equal(owner.status, 201, JSON.stringify(owner.data));
-const other = await request('/auth/register', 'POST', { organizationName: 'Finance test B', email: `b-${id}@example.test`, password: 'test-password-123456' });
+const other = await request('/auth/register', 'POST', { organizationName: 'Finance test B', email: `b-${id}@example.test`, password: 'test-password-123456', gstNotRegistered: true, countryCode: 'IN', addressLine1: '1 Test Street', city: 'Chennai', state: 'Tamil Nadu', postalCode: '600001' });
 assert.equal(other.status, 201, JSON.stringify(other.data));
 const token = owner.data.token;
 assert.equal((await request('/finance/accounts')).status, 401);

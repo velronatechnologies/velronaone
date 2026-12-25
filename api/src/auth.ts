@@ -37,6 +37,8 @@ export type Principal = {
   organizationId: string;
   role: string;
   platformAdmin: boolean;
+  canViewCost: boolean;
+  canDeleteInvoices: boolean;
 };
 export type AuthedRequest = Request & { principal: Principal };
 const tokenFor = (userId: string, organizationId: string) =>
@@ -80,9 +82,11 @@ export class AuthGuard implements CanActivate {
       status: string;
       expires_at: Date;
       email: string;
-    }>(
+      can_view_cost: boolean;
+      can_delete_invoices: boolean;
+    }> (
       `
-      SELECT m.role, l.status, l.expires_at, u.email FROM core.memberships m
+      SELECT m.role, m.can_view_cost, m.can_delete_invoices, l.status, l.expires_at, u.email FROM core.memberships m
       JOIN core.licenses l ON l.organization_id = m.organization_id
       JOIN core.users u ON u.id = m.user_id
       WHERE m.user_id = $1 AND m.organization_id = $2`,
@@ -111,6 +115,8 @@ export class AuthGuard implements CanActivate {
       organizationId: claims.organizationId,
       role: membership.role,
       platformAdmin,
+      canViewCost: membership.can_view_cost || ["owner","admin"].includes(membership.role),
+      canDeleteInvoices: membership.can_delete_invoices || ["owner","admin"].includes(membership.role),
     };
     return true;
   }

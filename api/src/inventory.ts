@@ -61,7 +61,7 @@ export class InventoryController {
     return (
       await query(
         `SELECT p.id,p.sku,p.name,p.category,p.hsn_code,p.gst_rate_bps,p.unit,
-          p.sale_price_minor,p.cost_price_minor,p.reorder_level,p.opening_stock,
+          p.sale_price_minor,${req.principal.canViewCost ? "p.cost_price_minor" : "NULL::bigint AS cost_price_minor"},p.reorder_level,p.opening_stock,
           p.is_active,p.is_sample,p.created_at,
           COALESCE(SUM(m.quantity_delta),0)::integer AS stock_on_hand
          FROM inventory.products p
@@ -117,6 +117,7 @@ export class InventoryController {
     const reorderLevel = body.reorderLevel ?? 0;
     const openingStock = body.openingStock ?? 0;
     const gstRateBps = body.gstRateBps ?? 0;
+    if (body.costPriceMinor !== undefined && !req.principal.canViewCost) throw new (require("@nestjs/common").ForbiddenException)("Purchase-price permission is required to enter product cost.");
     if (
       !validText(sku, 60) ||
       !/^[A-Z0-9][A-Z0-9._/-]*$/.test(sku) ||
@@ -170,7 +171,7 @@ export class InventoryController {
             referenceType: "product_opening",
             referenceId: product.id,
           });
-        return { ...product, stock_on_hand: openingStock };
+        return { ...product, cost_price_minor: req.principal.canViewCost ? product.cost_price_minor : null, stock_on_hand: openingStock };
       });
     } catch (error) {
       duplicate(error);
@@ -201,6 +202,7 @@ export class InventoryController {
     const unit = body.unit?.trim();
     const category = body.category === undefined ? undefined : body.category?.trim() || null;
     const hsnCode = body.hsnCode === undefined ? undefined : body.hsnCode?.trim().toUpperCase() || null;
+    if (body.costPriceMinor !== undefined && !req.principal.canViewCost) throw new (require("@nestjs/common").ForbiddenException)("Purchase-price permission is required to change product cost.");
     if (
       (sku !== undefined && (!validText(sku, 60) || !/^[A-Z0-9][A-Z0-9._/-]*$/.test(sku))) ||
       (name !== undefined && !validText(name)) ||
@@ -251,7 +253,7 @@ export class InventoryController {
              THEN sample_data_loaded_at ELSE NULL END WHERE id=$1`,
           [req.principal.organizationId],
         );
-        return result.rows[0];
+        return { ...result.rows[0], cost_price_minor: req.principal.canViewCost ? result.rows[0].cost_price_minor : null };
       });
     } catch (error) {
       duplicate(error);
@@ -264,6 +266,7 @@ export class InventoryController {
     @Param("id") id: string,
     @Body() body: { direction?: string; quantity?: number; reason?: string; movementType?: string },
   ) {
+    if (req.principal.role === "cashier" || req.principal.role === "member") throw new (require("@nestjs/common").ForbiddenException)("Manager permission is required to adjust stock.");
     const direction = body.direction;
     const movementType = body.movementType ?? (direction === "in" ? "stock_in" : "correction");
     if (
@@ -313,6 +316,7 @@ export class InventoryController {
            THEN sample_data_loaded_at ELSE NULL END WHERE id=$1`,
         [org],
       );
+      await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'stock_adjusted','product',$3,$4)",[org,req.principal.userId,id,JSON.stringify({movementId:movement.id,delta,reason:body.reason})]);
       return { ...movement, stock_on_hand: current.rows[0].stock + delta };
     });
   }

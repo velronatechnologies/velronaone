@@ -3,9 +3,14 @@ import "reflect-metadata";
 import { Controller, Get, Module } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
 import { AuthController, AuthGuard } from "./auth";
-import { FinanceController } from "./finance";
+import { FinanceController, PublicInvoiceController } from "./finance";
 import { InventoryController } from "./inventory";
 import { PlatformStatusController } from "./platform-status";
+import { ProcurementController } from "./procurement";
+import { ReceivablesController } from "./receivables";
+import { ImportsController } from "./imports";
+import { CoreReportsController } from "./core-reports";
+import { WorkspaceAdminController } from "./workspace-admin";
 import { query } from "./db";
 import {
   PlatformOrganizationController,
@@ -28,7 +33,13 @@ class HealthController {
     HealthController,
     AuthController,
     FinanceController,
+    PublicInvoiceController,
     InventoryController,
+    ProcurementController,
+    ReceivablesController,
+    ImportsController,
+    CoreReportsController,
+    WorkspaceAdminController,
     WhatsAppController,
     WhatsAppContactController,
     WhatsAppStatusController,

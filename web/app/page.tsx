@@ -34,6 +34,7 @@ type Party = {
   state?: string | null;
   postal_code?: string | null;
   country_code?: string;
+  opening_balance_minor?: string;
 };
 type Account = { id: string; code: string; name: string; type: string };
 type InventoryProduct = {
@@ -113,6 +114,10 @@ type Invoice = {
   sgst_minor?: string;
   igst_rate_bps?: number;
   igst_minor?: string;
+  supply_type?: "intra_state" | "inter_state";
+  place_of_supply_state?: string | null;
+  round_off_minor?: number;
+  total_words?: string | null;
   credited_minor?: string;
 };
 type Detail = Invoice & {
@@ -127,7 +132,19 @@ type Detail = Invoice & {
   customer_state: string | null;
   customer_postal_code: string | null;
   customer_country_code: string | null;
-  lines: { description: string; quantity: number; unit_price_minor: string; product_id: string | null }[];
+  lines: {
+    description: string;
+    quantity: number;
+    unit_price_minor: string;
+    product_id: string | null;
+    hsn_code?: string | null;
+    gst_rate_bps?: number;
+    taxable_minor?: string;
+    cgst_minor?: string;
+    sgst_minor?: string;
+    igst_minor?: string;
+    line_total_minor?: string;
+  }[];
   payments: {
     id: string;
     amount_minor: string;
@@ -211,11 +228,25 @@ type PlatformModuleStatus = {
   message: string | null;
   updated_at: string;
 };
+type Purchase = { id:string; number:string; status:string; currency:string; purchase_date:string; total_minor:string; supplier_name:string; line_count:number };
+type SupplierPayment = { id:string; supplier_id:string; supplier_name:string; amount_minor:string; payment_mode:string; reference:string; paid_at:string };
+type SupplierLedger = { supplier:Party; opening_balance_minor:string; purchases_minor:number; payments_minor:number; pending_minor:number; entries:{id:string;date:string;amount_minor:string;type:string;number?:string;reference?:string;payment_mode?:string}[] };
+type CustomerLedger = { customer:Party; opening_balance_minor:string; invoiced_minor:number; paid_minor:number; pending_minor:number; invoices:{id:string;number:string;status:string;currency:string;issued_at:string|null;due_at:string;total_minor:string;paid_minor:string;credited_minor:string;pending_minor:string}[]; receipts:{id:string;receipt_number:string;amount_minor:string;payment_mode:string;reference:string;received_at:string}[] };
+type OutstandingRow = { id:string; number:string; currency:string; due_at:string; pending_minor:string; customer:string; ageing_bucket:string; days_overdue:number };
+type DashboardSummary = { receivable:{currency:string;amount:string}[]; payable:{currency:string;amount:string}[]; todays_collection:{currency:string;amount:string}[] };
+type WorkspaceMember = { user_id:string;email:string;role:string;can_view_cost:boolean;can_delete_invoices:boolean };
+type CoreReport = {profit:{currency:string;sales_minor:string;cost_minor:string;profit_minor:string}[];sales:{date:string;currency:string;sales_minor:string;invoice_count:number}[];stock:{sku:string;name:string;unit:string;stock_on_hand:number;reorder_level:number;stock_value_minor:string;low_stock:boolean}[];receivables:{customer:string;currency:string;pending_minor:string}[];payables:{supplier:string;currency:string;pending_minor:string}[]};
 type Tab =
   | "overview"
   | "invoices"
   | "customers"
   | "inventory"
+  | "purchases"
+  | "suppliers"
+  | "receivables"
+  | "imports"
+  | "team"
+  | "core-reports"
   | "accounts"
   | "recurring"
   | "credit-notes"
@@ -228,6 +259,12 @@ const moduleTabs: { key: Tab; label: string }[] = [
   { key: "invoices", label: "Invoices" },
   { key: "customers", label: "Customers" },
   { key: "inventory", label: "Inventory" },
+  { key: "purchases", label: "Purchases" },
+  { key: "suppliers", label: "Suppliers" },
+  { key: "receivables", label: "Customer balances" },
+  { key: "imports", label: "Import / export" },
+  { key: "team", label: "Users & permissions" },
+  { key: "core-reports", label: "Core reports" },
   { key: "accounts", label: "Chart of accounts" },
   { key: "recurring", label: "Recurring invoices" },
   { key: "credit-notes", label: "Credit notes" },
@@ -242,7 +279,9 @@ const navGroups: { label: string; items: Tab[] }[] = [
     items: ["invoices", "customers", "recurring", "credit-notes", "reminders"],
   },
   { label: "INVENTORY", items: ["inventory"] },
-  { label: "FINANCE", items: ["accounts", "reports"] },
+  { label: "PURCHASING", items: ["purchases", "suppliers"] },
+  { label: "FINANCE", items: ["receivables", "accounts", "reports", "core-reports"] },
+  { label: "WORKSPACE", items: ["imports", "team"] },
   { label: "INTEGRATIONS", items: ["whatsapp"] },
 ];
 
@@ -519,6 +558,21 @@ export default function Home() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [inventoryProducts, setInventoryProducts] = useState<InventoryProduct[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
+  const [purchases, setPurchases] = useState<Purchase[]>([]);
+  const [supplierPayments, setSupplierPayments] = useState<SupplierPayment[]>([]);
+  const [customerReceipts, setCustomerReceipts] = useState<Record<string, unknown>[]>([]);
+  const [outstandingRows, setOutstandingRows] = useState<OutstandingRow[]>([]);
+  const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary>({ receivable: [], payable: [], todays_collection: [] });
+  const [supplierLedger, setSupplierLedger] = useState<SupplierLedger | null>(null);
+  const [customerLedger, setCustomerLedger] = useState<CustomerLedger | null>(null);
+  const [selectedSupplierId, setSelectedSupplierId] = useState("");
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
+  const [purchaseLineCount, setPurchaseLineCount] = useState(1);
+  const [workspaceMembers,setWorkspaceMembers]=useState<WorkspaceMember[]>([]);
+  const [auditEntries,setAuditEntries]=useState<{id:string;action:string;entity_type:string;actor_email:string|null;created_at:string;details:Record<string,unknown>}[]>([]);
+  const [coreReport,setCoreReport]=useState<CoreReport|null>(null);
+  const [importType,setImportType]=useState("products");
+  const [importResult,setImportResult]=useState<{imported:number;errors:{row:number;message:string}[]}|null>(null);
   const [inventorySettings, setInventorySettings] = useState<InventorySettings>({ allow_negative_stock: false, sample_data_loaded_at: null });
   const [showProductForm, setShowProductForm] = useState(false);
   const [productEditing, setProductEditing] = useState<InventoryProduct | null>(null);
@@ -526,6 +580,7 @@ export default function Home() {
   const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState("");
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [invoiceEditMode, setInvoiceEditMode] = useState(false);
+  const [sharedInvoiceUrl, setSharedInvoiceUrl] = useState("");
   const [organization, setOrganization] = useState<OrganizationProfile | null>(
     null,
   );
@@ -545,6 +600,7 @@ export default function Home() {
   const [whatsAppConnection, setWhatsAppConnection] =
     useState<WhatsAppConnection | null>(null);
   const [platformAdmin, setPlatformAdmin] = useState(false);
+  const [permissions,setPermissions]=useState({role:"owner",canViewCost:true,canDeleteInvoices:true});
   const [platformOrganizations, setPlatformOrganizations] = useState<
     PlatformOrganization[]
   >([]);
@@ -621,6 +677,11 @@ export default function Home() {
       nextInventoryProducts,
       nextInventoryMovements,
       nextInventorySettings,
+      nextPurchases,
+      nextSupplierPayments,
+      nextCustomerReceipts,
+      nextOutstandingRows,
+      nextDashboardSummary,
       principal,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
@@ -633,12 +694,18 @@ export default function Home() {
       api<InventoryProduct[]>("/inventory/products"),
       api<InventoryMovement[]>("/inventory/movements"),
       api<InventorySettings>("/inventory/settings"),
-      api<{ platformAdmin: boolean }>("/auth/me"),
+      api<Purchase[]>("/purchases").catch(()=>[]),
+      api<SupplierPayment[]>("/supplier-payments").catch(()=>[]),
+      api<Record<string, unknown>[]>("/finance/customer-receipts"),
+      api<OutstandingRow[]>("/finance/reports/outstanding"),
+      api<DashboardSummary>("/finance/dashboard/summary"),
+      api<{ platformAdmin: boolean; role:string; canViewCost:boolean; canDeleteInvoices:boolean }>("/auth/me"),
     ]);
     const nextPlatformOrganizations = principal.platformAdmin
       ? await api<PlatformOrganization[]>("/platform/organizations")
       : [];
     setPlatformAdmin(principal.platformAdmin);
+    setPermissions({role:principal.role,canViewCost:principal.canViewCost,canDeleteInvoices:principal.canDeleteInvoices});
     setPlatformOrganizations(nextPlatformOrganizations);
     setLicenseDates((current) => ({
       ...Object.fromEntries(
@@ -658,6 +725,11 @@ export default function Home() {
     setInventoryProducts(nextInventoryProducts);
     setInventoryMovements(nextInventoryMovements);
     setInventorySettings(nextInventorySettings);
+    setPurchases(nextPurchases);
+    setSupplierPayments(nextSupplierPayments);
+    setCustomerReceipts(nextCustomerReceipts);
+    setOutstandingRows(nextOutstandingRows);
+    setDashboardSummary(nextDashboardSummary);
     setWhatsAppMissing(whatsAppStatus.missing);
     setWhatsAppConnection(whatsAppStatus);
   }, [api, token]);
@@ -802,6 +874,25 @@ export default function Home() {
     });
   }
 
+  async function importSpreadsheet(file:File){
+    setImportResult(null);
+    try{const XLSX=await import("xlsx");const bytes=await file.arrayBuffer();const workbook=XLSX.read(bytes,{type:"array"});const rows=XLSX.utils.sheet_to_json<Record<string,unknown>>(workbook.Sheets[workbook.SheetNames[0]],{defval:""});
+      const normalized=rows.map((row)=>{const out={...row};const keys=importType==="products"?["selling price","cost price"]:["opening balance"];for(const key of keys){const col=Object.keys(row).find((k)=>k.toLowerCase()===key);if(col)out[`${key} minor`]=Math.round(Number(row[col]||0)*100);}return out;});
+      const result=await api<{imported:number;errors:{row:number;message:string}[]}>(`/imports/${importType}`,"POST",{rows:normalized});setImportResult(result);await refresh();
+    }catch(error){setMessage(error instanceof Error?error.message:"Could not read this spreadsheet.");}finally{const input=document.getElementById("import-file") as HTMLInputElement|null;if(input)input.value="";}
+  }
+  async function downloadWorkbook(kind:string){const XLSX=await import("xlsx");let rows:Record<string,unknown>[]=[];let filename=kind;
+    if(kind==="products"||kind==="stock"){rows=inventoryProducts.map(p=>({SKU:p.sku,"Product name":p.name,Category:p.category||"",Unit:p.unit,"Selling price":Number(p.sale_price_minor)/100,...(permissions.canViewCost?{"Cost price":Number(p.cost_price_minor)/100}:{}),"Current stock":p.stock_on_hand,"Reorder point":p.reorder_level,"HSN code":p.hsn_code||"","GST %":Number(p.gst_rate_bps)/100}));}
+    if(kind==="sales")rows=invoices.map(i=>({Invoice:i.number,Customer:i.customer,Status:i.status,Date:i.issued_at||i.created_at,Currency:i.currency,"Total":Number(i.total_minor)/100,"Paid":Number(i.paid_minor)/100}));
+    if(kind==="outstanding")rows=outstandingRows.map(r=>({Invoice:r.number,Customer:r.customer,Currency:r.currency,"Due date":r.due_at,"Pending":Number(r.pending_minor)/100,Ageing:r.ageing_bucket}));
+    const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(rows),kind);XLSX.writeFile(book,`velrona-one-${kind}.xlsx`);
+  }
+  async function downloadTemplate(type:string){const XLSX=await import("xlsx");const headers=type==="products"?[{sku:"DEMO-001",name:"Sample product",category:"General",unit:"pcs",["selling price"]:100,["cost price"]:60,["opening stock"]:25,["reorder point"]:5,["hsn code"]:"",["gst %"]:18}]:[{name:type==="customers"?"Sample customer":"Sample supplier",email:"",phone:"",gstin:"",address:"",city:"",state:"",["postal code"]:"",["opening balance"]:0}];const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(headers),type);XLSX.writeFile(book,`velrona-${type}-template.xlsx`);}
+  async function loadTeam(){const [members,audit]=await Promise.all([api<WorkspaceMember[]>("/workspace/members"),api<{id:string;action:string;entity_type:string;actor_email:string|null;created_at:string;details:Record<string,unknown>}[]>("/workspace/audit")]);setWorkspaceMembers(members);setAuditEntries(audit);}
+  async function addTeamMember(event:FormEvent<HTMLFormElement>){event.preventDefault();const data=new FormData(event.currentTarget);try{await api("/workspace/members","POST",{email:field(data,"email"),role:field(data,"role")});event.currentTarget.reset();await loadTeam();setMessage("Workspace member role saved.");}catch(error){setMessage(error instanceof Error?error.message:"Could not add this member.");}}
+  async function loadCoreReport(){setCoreReport(await api<CoreReport>("/finance/reports/core"));}
+  async function updateMember(member:WorkspaceMember,field:"role"|"canViewCost"|"canDeleteInvoices",value:string|boolean){await api(`/workspace/members/${member.user_id}`,"PATCH",{[field]:value});await loadTeam();}
+
   function openModule(module: "billing" | "inventory") {
     void run(async () => {
       await api("/auth/module", "POST", { module });
@@ -816,8 +907,12 @@ export default function Home() {
     const form = event.currentTarget;
     const data = new FormData(form);
     void run(async () => {
+      const kind = field(data, "kind") === "vendor" ? "vendor" : "customer";
+      const openingBalance = Number(field(data, "openingBalance") || "0");
+      if (!Number.isFinite(openingBalance) || openingBalance < 0 || Math.round(openingBalance * 100) !== openingBalance * 100)
+        throw new Error("Opening balance must be a non-negative amount with up to two decimals.");
       await api<Party>("/parties", "POST", {
-        kind: "customer",
+        kind,
         name: field(data, "name"),
         email: field(data, "email") || undefined,
         phoneE164: field(data, "phone") || undefined,
@@ -829,11 +924,44 @@ export default function Home() {
         postalCode: field(data, "postalCode") || undefined,
         countryCode: field(data, "countryCode").toUpperCase() || "IN",
         whatsappOptIn: data.get("whatsappOptIn") === "on",
+        ...(kind === "vendor" || openingBalance > 0 ? { openingBalanceMinor: Math.round(openingBalance * 100) } : {}),
       });
       await refresh();
       form.reset();
-      setMessage("Customer added.");
+      setMessage(kind === "vendor" ? "Supplier added." : "Customer added.");
     });
+  }
+  function createPurchase(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form=event.currentTarget; const data=new FormData(form);
+    void run(async()=>{
+      const discount=Number(field(data,"discount")||"0");
+      if(!Number.isFinite(discount)||discount<0||Math.round(discount*100)!==discount*100) throw new Error("Enter a valid purchase discount with up to two decimals.");
+      const lines=data.getAll("purchaseProductId").map((productId,index)=>{
+        const quantity=Number(data.getAll("purchaseQuantity")[index]);
+        const rate=Number(data.getAll("purchaseRate")[index]);
+        const gst=Number(data.getAll("purchaseGst")[index]||"0");
+        if(!productId||!Number.isSafeInteger(quantity)||quantity<1||!Number.isFinite(rate)||rate<0||Math.round(rate*100)!==rate*100||!Number.isFinite(gst)||gst<0||gst>100) throw new Error(`Check purchase line ${index+1}: product, whole quantity, cost and GST rate are required.`);
+        return {productId:String(productId),quantity,unitPriceMinor:Math.round(rate*100),gstRateBps:Math.round(gst*100)};
+      });
+      const result=await api<{number:string;totalMinor:number}>("/purchases","POST",{supplierId:field(data,"supplierId"),number:field(data,"number"),purchaseDate:field(data,"purchaseDate"),currency:"INR",discountMinor:Math.round(discount*100),lines});
+      await refresh(); form.reset(); setPurchaseLineCount(1); setMessage(`Purchase ${result.number} saved. Stock increased from the purchase ledger.`);
+    });
+  }
+  function createSupplierPayment(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();const form=event.currentTarget;const data=new FormData(form);
+    void run(async()=>{const amount=Number(field(data,"amount"));if(!Number.isFinite(amount)||amount<=0||Math.round(amount*100)!==amount*100) throw new Error("Enter a positive supplier payment with up to two decimals.");
+      await api("/supplier-payments","POST",{supplierId:field(data,"supplierId"),amountMinor:Math.round(amount*100),paymentMode:field(data,"paymentMode"),reference:field(data,"reference"),paidAt:field(data,"paidAt")});
+      await refresh(); if(selectedSupplierId) setSupplierLedger(await api<SupplierLedger>(`/suppliers/${selectedSupplierId}/ledger`)); form.reset(); setMessage("Supplier payment recorded.");});
+  }
+  function loadSupplierLedger(id:string){setSelectedSupplierId(id);setSupplierLedger(null);if(id)void run(async()=>setSupplierLedger(await api<SupplierLedger>(`/suppliers/${id}/ledger`)));}
+  function loadCustomerLedger(id:string){setSelectedCustomerId(id);setCustomerLedger(null);if(id)void run(async()=>setCustomerLedger(await api<CustomerLedger>(`/customers/${id}/ledger`)));}
+  function collectCustomerPayment(event:FormEvent<HTMLFormElement>){
+    event.preventDefault();const form=event.currentTarget;const data=new FormData(form);
+    void run(async()=>{const allocations=data.getAll("allocationInvoiceId").map((invoiceId,index)=>({invoiceId:String(invoiceId),amountMinor:Math.round(Number(data.getAll("allocationAmount")[index]||"0")*100)})).filter((item)=>item.amountMinor>0);
+      const amountMinor=allocations.reduce((sum,item)=>sum+item.amountMinor,0);if(!allocations.length||allocations.some(item=>!Number.isSafeInteger(item.amountMinor)))throw new Error("Enter at least one valid invoice allocation.");
+      await api("/finance/customer-receipts","POST",{customerId:field(data,"customerId"),receiptNumber:field(data,"receiptNumber"),amountMinor,paymentMode:field(data,"paymentMode"),reference:field(data,"reference"),receivedAt:field(data,"receivedAt"),allocations});
+      await refresh();loadCustomerLedger(field(data,"customerId"));form.reset();setMessage("Customer collection allocated to invoices.");});
   }
   function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -885,7 +1013,7 @@ export default function Home() {
         gstRateBps: Math.round(gstPercent * 100),
         unit: field(data, "unit") || "pcs",
         salePriceMinor: priceMinor("salePrice", "Selling price"),
-        costPriceMinor: priceMinor("costPrice", "Cost price"),
+        ...(permissions.canViewCost ? { costPriceMinor: priceMinor("costPrice", "Cost price") } : {}),
         reorderLevel,
         ...(productEditing ? { isActive: data.get("isActive") === "on" } : { openingStock }),
       };
@@ -949,9 +1077,6 @@ export default function Home() {
     void run(async () => {
       const discountValue = field(data, "discount");
       const discount = discountValue ? Number(discountValue) : 0;
-      const cgstPercent = Number(field(data, "cgstPercent"));
-      const sgstPercent = Number(field(data, "sgstPercent"));
-      const igstPercent = Number(field(data, "igstPercent"));
       if (
         !Number.isFinite(discount) ||
         discount < 0 ||
@@ -959,23 +1084,20 @@ export default function Home() {
       ) {
         throw new Error("Enter a discount with up to two decimal places.");
       }
-      if (
-        ![cgstPercent, sgstPercent, igstPercent].every(
-          (rate) => Number.isFinite(rate) && rate >= 0 && rate <= 100,
-        )
-      ) {
-        throw new Error("Enter GST rates from 0 to 100 percent.");
-      }
       const lines = data.getAll("description").map((description, index) => {
         const quantity = Number(data.getAll("quantity")[index]);
         const price = Number(data.getAll("price")[index]);
+        const gstPercent = Number(data.getAll("gstPercent")[index] || 0);
+        const hsnCode = String(data.getAll("hsnCode")[index] || "").trim().toUpperCase();
         if (
           !String(description).trim() ||
           !Number.isSafeInteger(quantity) ||
           quantity < 1 ||
           !Number.isFinite(price) ||
           price <= 0 ||
-          Math.abs(Math.round(price * 100) - price * 100) > 1e-7
+          Math.abs(Math.round(price * 100) - price * 100) > 1e-7 ||
+          !Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 100 ||
+          (hsnCode && !/^[A-Z0-9-]{2,20}$/.test(hsnCode))
         ) {
           throw new Error(
             `Check line item ${index + 1}: enter a description, a positive whole quantity, and a price with up to two decimals.`,
@@ -986,6 +1108,8 @@ export default function Home() {
           quantity,
           unitPriceMinor: Math.round(price * 100),
           productId: String(data.getAll("productId")[index] || "") || null,
+          hsnCode: hsnCode || null,
+          gstRateBps: Math.round(gstPercent * 100),
         };
       });
       let customerId = field(data, "customerId");
@@ -1016,9 +1140,6 @@ export default function Home() {
         sacCode: field(data, "sacCode").toUpperCase() || undefined,
         reverseCharge: data.get("reverseCharge") === "on",
         discountMinor: Math.round(discount * 100),
-        cgstRateBps: igstPercent > 0 ? 0 : Math.round(cgstPercent * 100),
-        sgstRateBps: igstPercent > 0 ? 0 : Math.round(sgstPercent * 100),
-        igstRateBps: Math.round(igstPercent * 100),
         lines,
       });
       await refresh();
@@ -1427,6 +1548,13 @@ export default function Home() {
       setMessage(result.alreadyCancelled ? "This invoice was already cancelled." : "Invoice cancelled and stock returned.");
     });
   }
+  function createInvoiceShareLink(invoice: Detail) {
+    void run(async () => {
+      const result = await api<{ url: string }>(`/finance/invoices/${invoice.id}/share-link`, "POST", {});
+      setSharedInvoiceUrl(result.url);
+      setMessage(`Secure invoice link created for ${invoice.number}. It expires in 30 days.`);
+    });
+  }
   function sendWhatsApp(
     id: string,
     type: "invoice" | "reminder" | "receipt",
@@ -1810,7 +1938,7 @@ export default function Home() {
   const customerCount = parties.filter((p) => p.kind === "customer").length;
   // One selected module is the initial landing choice only. Once in a
   // workspace, Billing and Inventory share the same navigation and records.
-  const enabledModuleTabs = moduleTabs;
+  const enabledModuleTabs = moduleTabs.filter((item)=>((item.key!=="purchases"&&item.key!=="suppliers")||permissions.canViewCost)&&((item.key!=="core-reports")||["owner","admin","manager"].includes(permissions.role))&&((item.key!=="team")||["owner","admin"].includes(permissions.role)));
   const nav = platformAdmin
     ? [...enabledModuleTabs, { key: "platform" as const, label: "Platform admin" }]
     : enabledModuleTabs;
@@ -2097,6 +2225,18 @@ export default function Home() {
                     ? "Create invoices and keep payments on track."
                     : tab === "customers"
                       ? "Manage the people and businesses you bill."
+                      : tab === "purchases"
+                        ? "Record supplier purchases and receive stock into the shared product master."
+                        : tab === "suppliers"
+                          ? "Manage supplier details, opening balances, payments and ledgers."
+                          : tab === "receivables"
+                            ? "Review customer ledgers, allocate collections and track ageing balances."
+                            : tab === "core-reports"
+                              ? "Review sales, stock value, profit and pending balances."
+                              : tab === "imports"
+                                ? "Import and export workspace data using spreadsheet files."
+                                : tab === "team"
+                                  ? "Manage workspace roles, permissions and activity history."
                       : tab === "inventory"
                         ? "Manage products, stock on hand, and movement history."
                       : tab === "accounts"
@@ -2216,6 +2356,9 @@ export default function Home() {
                   <strong>{customerCount}</strong>
                   <small>Billing contacts in your workspace</small>
                 </div>
+                <div className="stat-card"><div className="stat-label"><span className="metric-title">Total receivable</span></div><strong>{dashboardSummary.receivable.map(x=>money(x.amount,x.currency)).join(" · ")||money(0,"INR")}</strong><small>Customer balances across open invoices</small></div>
+                <div className="stat-card"><div className="stat-label"><span className="metric-title">Total payable</span></div><strong>{dashboardSummary.payable.map(x=>money(x.amount,x.currency)).join(" · ")||money(0,"INR")}</strong><small>Supplier balances to pay</small></div>
+                <div className="stat-card"><div className="stat-label"><span className="metric-title">Today's collection</span></div><strong>{dashboardSummary.todays_collection.map(x=>money(x.amount,x.currency)).join(" · ")||money(0,"INR")}</strong><small>Customer payments collected today</small></div>
               </div>
               <div className="dashboard-mid">
                 <section className="panel usage-panel">
@@ -2512,11 +2655,19 @@ export default function Home() {
                                 const price = row.querySelector<HTMLInputElement>(
                                   'input[name="price"]',
                                 );
+                                const hsn = row.querySelector<HTMLInputElement>(
+                                  'input[name="hsnCode"]',
+                                );
+                                const gst = row.querySelector<HTMLInputElement>(
+                                  'input[name="gstPercent"]',
+                                );
                                 if (description) description.value = product.name;
                                 if (price && Number(product.sale_price_minor) > 0)
                                   price.value = (
                                     Number(product.sale_price_minor) / 100
                                   ).toFixed(2);
+                                if (hsn) hsn.value = product.hsn_code || "";
+                                if (gst) gst.value = String((product.gst_rate_bps || 0) / 100);
                               }}
                             >
                               <option value="">No inventory tracking</option>
@@ -2559,6 +2710,14 @@ export default function Home() {
                               required
                             />
                           </label>
+                          <label>
+                            HSN code
+                            <input name="hsnCode" maxLength={20} placeholder="Product HSN" />
+                          </label>
+                          <label>
+                            GST rate (%)
+                            <input name="gstPercent" type="number" min="0" max="100" step="0.01" defaultValue="0" />
+                          </label>
                           {invoiceLineCount > 1 &&
                             index === invoiceLineCount - 1 && (
                               <button
@@ -2591,10 +2750,9 @@ export default function Home() {
                     </div>
                     <div className="invoice-tax-editor full">
                       <div>
-                        <strong>Tax and adjustments</strong>
+                        <strong>GST and round-off</strong>
                         <span>
-                          Review the applicable rates for each supply before
-                          issuing.
+                          GST is calculated per line from its product rate. CGST/SGST or IGST is selected from your registered state and the customer place of supply. Totals round to the nearest rupee.
                         </span>
                       </div>
                       <label>
@@ -2606,45 +2764,6 @@ export default function Home() {
                           step="0.01"
                           defaultValue="0.00"
                         />
-                      </label>
-                      <label>
-                        CGST rate (%)
-                        <input
-                          name="cgstPercent"
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.01"
-                          defaultValue={organization?.gstin ? "2.5" : "0"}
-                          required
-                        />
-                      </label>
-                      <label>
-                        SGST rate (%)
-                        <input
-                          name="sgstPercent"
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.01"
-                          defaultValue={organization?.gstin ? "2.5" : "0"}
-                          required
-                        />
-                      </label>
-                      <label>
-                        IGST rate (%)
-                        <input
-                          name="igstPercent"
-                          type="number"
-                          min="0"
-                          max="100"
-                          step="0.01"
-                          defaultValue="0"
-                        />
-                        <small>
-                          Use IGST for inter-state supplies; it replaces CGST
-                          and SGST.
-                        </small>
                       </label>
                       <label className="reverse-charge-field">
                         <input name="reverseCharge" type="checkbox" />
@@ -2842,6 +2961,65 @@ export default function Home() {
               </div>
             </>
           )}
+          {tab === "purchases" && (
+            <>
+              <div className="two-column">
+                <section className="panel">
+                  <div className="panel-heading"><div><h2>Record a purchase</h2><p className="muted">Posted purchases add product quantities through the stock ledger.</p></div><span className="panel-icon">↙</span></div>
+                  {parties.some((party) => party.kind === "vendor") ? <form className="form-grid" onSubmit={createPurchase}>
+                    <label>Supplier<select name="supplierId" required defaultValue=""><option value="" disabled>Select supplier</option>{parties.filter((party)=>party.kind==="vendor").map((party)=><option key={party.id} value={party.id}>{party.name}</option>)}</select></label>
+                    <label>Purchase number<input name="number" placeholder="PUR-2026-001" required maxLength={40}/></label>
+                    <label>Purchase date<input name="purchaseDate" type="date" defaultValue={localDateKey()} required/></label>
+                    <div className="full"><strong>Products and cost</strong></div>
+                    {Array.from({length:purchaseLineCount},(_,index)=><div className="invoice-line-row full" key={index}>
+                      <label>Product<select name="purchaseProductId" required defaultValue=""><option value="" disabled>Select product</option>{inventoryProducts.filter((product)=>product.is_active).map((product)=><option key={product.id} value={product.id}>{product.sku} · {product.name} · stock {product.stock_on_hand} {product.unit}</option>)}</select></label>
+                      <label>Quantity<input name="purchaseQuantity" type="number" min="1" step="1" defaultValue="1" required/></label>
+                      <label>Cost per unit (₹)<input name="purchaseRate" type="number" min="0" step="0.01" required/></label>
+                      <label>GST (%)<input name="purchaseGst" type="number" min="0" max="100" step="0.01" defaultValue="0" required/></label>
+                    </div>)}
+                    <button className="secondary-action" type="button" onClick={()=>setPurchaseLineCount((count)=>Math.min(20,count+1))} disabled={purchaseLineCount>=20}>＋ Add product line</button>
+                    <label>Purchase discount (₹)<input name="discount" type="number" min="0" step="0.01" defaultValue="0.00"/></label>
+                    <p className="hint full">CGST/SGST or IGST is calculated from supplier and business states. Each product receipt is written to the stock movement ledger.</p>
+                    <button className="primary full" disabled={busy||!inventoryProducts.some((product)=>product.is_active)}>Save purchase and receive stock →</button>
+                  </form> : <Empty label="Add a supplier first" description="Create a supplier before entering the first purchase."/>}
+                  {!inventoryProducts.some((product)=>product.is_active)&&<p className="hint">Add a product to Inventory before recording a purchase.</p>}
+                </section>
+                <section className="panel insight"><div className="panel-heading"><h2>Purchase activity</h2></div><div className="insight-number">{purchases.filter((purchase)=>purchase.status==="posted").length}<span>posted purchases</span></div><p className="muted">Purchases add quantities to the same product records used by invoicing. Cost prices update to a weighted average for profit reporting.</p><button className="secondary-action" type="button" onClick={()=>setTab("suppliers")}>Manage suppliers →</button></section>
+              </div>
+              <div className="section-heading"><h2>Purchase history</h2></div>
+              <div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>NUMBER</th><th>SUPPLIER</th><th>LINES</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>{purchases.map((purchase)=><tr key={purchase.id}><td>{invoiceDueLabel(purchase.purchase_date)}</td><td>{purchase.number}</td><td>{purchase.supplier_name}</td><td>{purchase.line_count}</td><td><span className="badge issued">{purchase.status}</span></td><td>{money(purchase.total_minor,purchase.currency)}</td></tr>)}</tbody></table>{!purchases.length&&<Empty label="No purchases yet" description="Saved supplier purchases will appear here."/>}</div>
+            </>
+          )}
+          {tab === "suppliers" && (
+            <>
+              <div className="two-column">
+                <section className="panel"><div className="panel-heading"><div><h2>Add supplier</h2><p className="muted">Suppliers use the shared vendor party master.</p></div><span className="panel-icon">＋</span></div>
+                  <form className="stack-form" onSubmit={createParty}><input type="hidden" name="kind" value="vendor"/><label>Supplier name<input name="name" required maxLength={160}/></label><label>GSTIN<input name="gstin" maxLength={15} placeholder="33ABCDE1234F1Z5"/></label><label>Phone<input name="phone" type="tel" placeholder="+919876543210" pattern="\+[1-9][0-9]{7,14}"/></label><label>Address<input name="addressLine1"/></label><div className="form-grid"><label>City<input name="city"/></label><label>State<input name="state"/></label></div><div className="form-grid"><label>Postal code<input name="postalCode"/></label><label>Opening payable (₹)<input name="openingBalance" type="number" min="0" step="0.01" defaultValue="0.00"/></label></div><button className="primary" disabled={busy}>Add supplier →</button></form>
+                </section>
+                <section className="panel"><div className="panel-heading"><div><h2>Supplier ledger</h2><p className="muted">Purchases, opening payable and supplier payments.</p></div></div><label>Choose supplier<select value={selectedSupplierId} onChange={(event)=>loadSupplierLedger(event.target.value)}><option value="">Select supplier</option>{parties.filter((party)=>party.kind==="vendor").map((party)=><option key={party.id} value={party.id}>{party.name}</option>)}</select></label>
+                  {supplierLedger&&<><div className="summary-strip"><div><small>Opening balance</small><strong>{money(supplierLedger.opening_balance_minor,"INR")}</strong></div><div><small>Purchases</small><strong>{money(supplierLedger.purchases_minor,"INR")}</strong></div><div><small>Paid</small><strong>{money(supplierLedger.payments_minor,"INR")}</strong></div><div><small>Pending payable</small><strong>{money(supplierLedger.pending_minor,"INR")}</strong></div></div>
+                    <form className="form-grid supplier-payment-form" onSubmit={createSupplierPayment}><input type="hidden" name="supplierId" value={selectedSupplierId}/><strong className="full">Record supplier payment</strong><label>Amount (₹)<input name="amount" type="number" min="0.01" step="0.01" required/></label><label>Method<select name="paymentMode"><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank</option></select></label><label>Reference<input name="reference" required maxLength={100}/></label><label>Date<input name="paidAt" type="date" defaultValue={localDateKey()} required/></label><button className="primary full" disabled={busy}>Record payment</button></form>
+                    <div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>ENTRY</th><th>REFERENCE</th><th>AMOUNT</th></tr></thead><tbody>{supplierLedger.entries.map((entry)=><tr key={`${entry.type}-${entry.id}`}><td>{invoiceDueLabel(entry.date)}</td><td>{entry.type==="purchase"?`Purchase ${entry.number}`:`Payment · ${entry.payment_mode}`}</td><td>{entry.reference||entry.number||"—"}</td><td className={entry.type==="payment"?"inventory-quantity-out":"inventory-quantity-in"}>{entry.type==="payment"?"−":"+"}{money(entry.amount_minor,"INR")}</td></tr>)}</tbody></table></div></>}
+                  {!parties.some((party)=>party.kind==="vendor")&&<Empty label="No suppliers yet" description="Add your first supplier to start a payable ledger."/>}
+                </section>
+              </div>
+              <div className="section-heading"><h2>Suppliers</h2></div><div className="panel list-panel">{parties.filter((party)=>party.kind==="vendor").map((party)=><button className="list-row supplier-list-button" type="button" key={party.id} onClick={()=>loadSupplierLedger(party.id)}><span className="list-avatar">{party.name.slice(0,1).toUpperCase()}</span><span><strong>{party.name}</strong><small>{party.gstin?`GSTIN ${party.gstin}`:"GSTIN not added"} · {party.phone_e164||"No phone"}</small></span><span className="pill">Supplier</span></button>)}{!parties.some((party)=>party.kind==="vendor")&&<Empty label="No suppliers yet" description="Supplier records are kept in this workspace only."/>}</div>
+            </>
+          )}
+          {tab === "receivables" && (
+            <>
+              <section className="panel"><div className="panel-heading"><div><h2>Customer ledger and payment collection</h2><p className="muted">One receipt can allocate a payment across multiple open invoices.</p></div></div><label>Choose customer<select value={selectedCustomerId} onChange={(event)=>loadCustomerLedger(event.target.value)}><option value="">Select a customer</option>{parties.filter((party)=>party.kind==="customer").map((party)=><option key={party.id} value={party.id}>{party.name}</option>)}</select></label></section>
+              {customerLedger&&<><div className="stats-grid"><section className="stat-card"><div className="stat-label">OPENING BALANCE</div><strong>{money(customerLedger.opening_balance_minor,"INR")}</strong></section><section className="stat-card"><div className="stat-label">INVOICED</div><strong>{money(customerLedger.invoiced_minor,"INR")}</strong></section><section className="stat-card"><div className="stat-label">COLLECTED</div><strong>{money(customerLedger.paid_minor,"INR")}</strong></section><section className="stat-card"><div className="stat-label">PENDING</div><strong>{money(customerLedger.pending_minor,"INR")}</strong></section></div>
+                {customerLedger.invoices.some((invoice)=>Number(invoice.pending_minor)>0)&&<form className="panel form-grid customer-collection-form" onSubmit={collectCustomerPayment}><input type="hidden" name="customerId" value={selectedCustomerId}/><div className="full"><h2>Collect payment</h2><p className="muted">Enter an amount for each invoice. The receipt amount is the sum of allocations.</p></div><label>Receipt number<input name="receiptNumber" required maxLength={40} placeholder="RCPT-001"/></label><label>Method<select name="paymentMode"><option value="cash">Cash</option><option value="upi">UPI</option><option value="bank_transfer">Bank</option><option value="card">Card</option><option value="other">Other</option></select></label><label>Reference<input name="reference" required maxLength={100}/></label><label>Received date<input name="receivedAt" type="date" defaultValue={localDateKey()} required/></label><div className="full allocation-list"><strong>Allocate to invoices</strong>{customerLedger.invoices.filter((invoice)=>Number(invoice.pending_minor)>0).map((invoice)=><label className="allocation-row" key={invoice.id}><input type="hidden" name="allocationInvoiceId" value={invoice.id}/><span><strong>{invoice.number}</strong><small>Due {invoiceDueLabel(invoice.due_at)} · balance {money(invoice.pending_minor,invoice.currency)}</small></span><input name="allocationAmount" type="number" min="0" step="0.01" max={(Number(invoice.pending_minor)/100).toFixed(2)} defaultValue="0.00"/></label>)}</div><button className="primary full" disabled={busy}>Save customer receipt →</button></form>}
+                <div className="table-wrap"><table className="data-table"><thead><tr><th>INVOICE</th><th>STATUS</th><th>DUE</th><th>TOTAL</th><th>PAID</th><th>PENDING</th></tr></thead><tbody>{customerLedger.invoices.map((invoice)=><tr key={invoice.id}><td>{invoice.number}</td><td>{invoice.status}</td><td>{invoiceDueLabel(invoice.due_at)}</td><td>{money(invoice.total_minor,invoice.currency)}</td><td>{money(invoice.paid_minor,invoice.currency)}</td><td>{money(invoice.pending_minor,invoice.currency)}</td></tr>)}</tbody></table>{!customerLedger.invoices.length&&<Empty label="No issued invoices" description="This customer’s issued invoices and collections will appear here."/>}</div>
+              </>}
+              <section className="panel"><div className="panel-heading"><div><h2>Outstanding ageing</h2><p className="muted">Open invoice balances grouped by days past due.</p></div><span className="pill">{outstandingRows.length} open invoices</span></div><div className="table-wrap"><table className="data-table"><thead><tr><th>INVOICE</th><th>CUSTOMER</th><th>DUE DATE</th><th>DAYS OVERDUE</th><th>AGEING</th><th>PENDING</th></tr></thead><tbody>{outstandingRows.map(row=><tr key={row.id}><td>{row.number}</td><td>{row.customer}</td><td>{invoiceDueLabel(row.due_at)}</td><td>{row.days_overdue}</td><td>{row.ageing_bucket.replace("0_30","0–30 days").replace("31_60","31–60 days").replace("61_90","61–90 days").replace("90_plus","90+ days")}</td><td>{money(row.pending_minor,row.currency)}</td></tr>)}</tbody></table>{!outstandingRows.length&&<Empty label="No outstanding invoices" description="Customer invoices with pending balances will appear here."/>}</div></section>
+              {!parties.some((party)=>party.kind==="customer")&&<Empty label="No customers yet" description="Add a customer before recording invoice collections."/>}
+            </>
+          )}
+          {tab === "imports" && <section className="panel"><div className="panel-heading"><div><h2>Excel import and export</h2><p className="muted">Imports report each row that could not be added. Prices in the template are in rupees.</p></div></div><div className="form-grid"><label>Import type<select value={importType} onChange={e=>setImportType(e.target.value)}><option value="products">Products + opening stock</option><option value="customers">Customers</option><option value="suppliers">Suppliers</option></select></label><div className="button-row"><button className="secondary" type="button" onClick={()=>void downloadTemplate(importType)}>Download sample template</button><label className="primary file-action">Choose Excel / CSV<input id="import-file" type="file" accept=".xlsx,.xls,.csv" onChange={e=>{if(e.target.files?.[0])void importSpreadsheet(e.target.files[0]);}} hidden/></label></div></div>{importResult&&<div className="notice success">Imported {importResult.imported} row(s). {importResult.errors.length} row(s) need attention.{importResult.errors.map(e=><p key={e.row}>Row {e.row}: {e.message}</p>)}</div>}<div className="button-row export-actions">{["products","stock","sales","outstanding"].map(k=><button className="secondary" type="button" key={k} onClick={()=>void downloadWorkbook(k)}>Export {k}</button>)}</div></section>}
+          {tab === "team" && <section className="panel"><div className="panel-heading"><div><h2>Users and permissions</h2><p className="muted">Owners and admins can assign a role to an already registered account. Cost visibility and invoice cancellation can be granted separately.</p></div><button className="secondary" onClick={()=>void loadTeam()}>Refresh members</button></div><form className="form-grid" onSubmit={addTeamMember}><label>Registered user email<input name="email" type="email" required placeholder="staff@example.com"/></label><label>Role<select name="role"><option value="cashier">Cashier / Staff</option><option value="manager">Manager</option><option value="admin">Admin</option></select></label><button className="primary" type="submit">Add or update member</button></form><div className="table-wrap"><table className="data-table"><thead><tr><th>MEMBER</th><th>ROLE</th><th>VIEW COST / PROFIT</th><th>CANCEL INVOICES</th></tr></thead><tbody>{workspaceMembers.map(m=><tr key={m.user_id}><td>{m.email}</td><td><select value={m.role} onChange={e=>void updateMember(m,"role",e.target.value)}><option value="owner">Owner</option><option value="admin">Admin</option><option value="manager">Manager</option><option value="cashier">Cashier / Staff</option></select></td><td><input type="checkbox" checked={m.can_view_cost} onChange={e=>void updateMember(m,"canViewCost",e.target.checked)}/></td><td><input type="checkbox" checked={m.can_delete_invoices} onChange={e=>void updateMember(m,"canDeleteInvoices",e.target.checked)}/></td></tr>)}</tbody></table>{!workspaceMembers.length&&<button className="secondary" onClick={()=>void loadTeam()}>Load workspace members</button>}</div><h3>Recent audit activity</h3>{auditEntries.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>TIME</th><th>USER</th><th>EVENT</th><th>ENTITY</th></tr></thead><tbody>{auditEntries.map(a=><tr key={a.id}><td>{new Date(a.created_at).toLocaleString()}</td><td>{a.actor_email||"System"}</td><td>{a.action.replaceAll("_"," ")}</td><td>{a.entity_type}</td></tr>)}</tbody></table></div>:<p className="muted">Invoice create, edit, issue, cancellation, role changes and manual stock adjustments are recorded here.</p>}</section>}
+          {tab === "core-reports" && <section className="panel"><div className="panel-heading"><div><h2>Core reports</h2><p className="muted">Sales, stock value, customer receivables and supplier payables for this workspace.</p></div><button className="primary" onClick={()=>void loadCoreReport()}>Refresh reports</button></div>{coreReport&&<><h3>Daily sales</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>CURRENCY</th><th>INVOICES</th><th>SALES</th></tr></thead><tbody>{coreReport.sales.map((x,i)=><tr key={i}><td>{x.date.slice(0,10)}</td><td>{x.currency}</td><td>{x.invoice_count}</td><td>{money(x.sales_minor,x.currency)}</td></tr>)}</tbody></table>{!coreReport.sales.length&&<Empty label="No sales in this period" description="Issued invoices will appear here."/>}</div><h3>Stock value and low stock</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>PRODUCT</th><th>STOCK</th><th>REORDER</th><th>VALUE</th><th>STATUS</th></tr></thead><tbody>{coreReport.stock.map(x=><tr key={x.sku}><td>{x.name}</td><td>{x.stock_on_hand} {x.unit}</td><td>{x.reorder_level}</td><td>{money(x.stock_value_minor,"INR")}</td><td>{x.low_stock?"Low stock":"Healthy"}</td></tr>)}</tbody></table></div><div className="two-column"><div><h3>Profit by currency</h3>{coreReport.profit.length?coreReport.profit.map((x,i)=><p key={i}>{x.currency}: {money(x.profit_minor,x.currency)} profit · Sales {money(x.sales_minor,x.currency)} vs cost {money(x.cost_minor,x.currency)}</p>):<p className="muted">Purchase-price permission is required to view profit.</p>}</div><div><h3>Customer pending</h3>{coreReport.receivables.map((x,i)=><p key={i}>{x.customer}: {money(x.pending_minor,x.currency)}</p>)}</div><div><h3>Supplier pending</h3>{coreReport.payables.map((x,i)=><p key={i}>{x.supplier}: {money(x.pending_minor,x.currency)}</p>)}</div></div></>}</section>}
           {tab === "accounts" && (
             <>
               <div className="two-column">
@@ -3032,7 +3210,7 @@ export default function Home() {
                       <th>CATEGORY</th>
                       <th>ON HAND</th>
                       <th>SELLING PRICE</th>
-                      <th>STOCK VALUE</th>
+                      {permissions.canViewCost&&<th>STOCK VALUE</th>}
                       <th>STOCK STATUS</th>
                       <th></th>
                     </tr>
@@ -3050,7 +3228,7 @@ export default function Home() {
                           <td>{product.category || "—"}</td>
                           <td><strong>{product.stock_on_hand.toLocaleString("en-IN")} {product.unit}</strong></td>
                           <td>{money(product.sale_price_minor, "INR")}</td>
-                          <td>{money(Number(product.cost_price_minor) * product.stock_on_hand, "INR")}</td>
+                          {permissions.canViewCost&&<td>{money(Number(product.cost_price_minor) * product.stock_on_hand, "INR")}</td>}
                           <td>
                             <span className={`badge ${product.stock_on_hand < 0 ? "overdue" : lowStock ? "overdue" : "paid"}`}>
                               {product.stock_on_hand < 0 ? "Negative stock" : lowStock ? "Low stock" : "In stock"}
@@ -3089,7 +3267,7 @@ export default function Home() {
                       <label>Category<input name="category" defaultValue={productEditing?.category || ""} placeholder="Office supplies" maxLength={100} /></label>
                       <label>Unit<input name="unit" defaultValue={productEditing?.unit || "pcs"} placeholder="pcs, kg, box" required maxLength={20} /></label>
                       <label>Selling price (₹)<input name="salePrice" type="number" min="0" step="0.01" defaultValue={productEditing ? (Number(productEditing.sale_price_minor) / 100).toFixed(2) : ""} /></label>
-                      <label>Cost price (₹)<input name="costPrice" type="number" min="0" step="0.01" defaultValue={productEditing ? (Number(productEditing.cost_price_minor) / 100).toFixed(2) : ""} /></label>
+                      {permissions.canViewCost&&<label>Cost price (₹)<input name="costPrice" type="number" min="0" step="0.01" defaultValue={productEditing ? (Number(productEditing.cost_price_minor) / 100).toFixed(2) : ""} /></label>}
                       <label>HSN code<input name="hsnCode" defaultValue={productEditing?.hsn_code || ""} maxLength={20} /></label>
                       <label>GST percentage<input name="gstPercent" type="number" min="0" max="100" step="0.01" defaultValue={productEditing ? String(productEditing.gst_rate_bps / 100) : "0"} /></label>
                       <label>Reorder point<input name="reorderLevel" type="number" min="0" step="1" defaultValue={productEditing?.reorder_level ?? 0} required /></label>
@@ -3990,6 +4168,19 @@ export default function Home() {
                 Email invoice
               </button>
             )}
+            {selected.status !== "draft" && selected.status !== "void" && (
+              <button className="secondary-action" type="button" disabled={busy} onClick={() => createInvoiceShareLink(selected)}>
+                Create WhatsApp share link
+              </button>
+            )}
+            {sharedInvoiceUrl && selected.status !== "draft" && selected.status !== "void" && (
+              <div className="invoice-share-link">
+                <label>Secure customer link <input readOnly value={sharedInvoiceUrl} onFocus={(event) => event.currentTarget.select()} /></label>
+                <a className="secondary-action" target="_blank" rel="noreferrer" href={`https://wa.me/${(selected.customer_phone_e164 || "").replace(/\D/g, "")}?text=${encodeURIComponent(`Invoice ${selected.number} from ${organization?.trade_name || organization?.name || "Velrona One"}: ${sharedInvoiceUrl}`)}`}>
+                  Share on WhatsApp
+                </a>
+              </div>
+            )}
             <article className="invoice-paper">
               <header className="invoice-paper-header">
                 <div className="invoice-supplier">
@@ -4047,6 +4238,14 @@ export default function Home() {
                 <div>
                   <span>Billing period</span>
                   <strong>{billingPeriodLabel(selected.billing_period)}</strong>
+                </div>
+                <div>
+                  <span>Place of supply</span>
+                  <strong>{selected.place_of_supply_state || selected.customer_state || "—"}</strong>
+                </div>
+                <div>
+                  <span>Tax type</span>
+                  <strong>{selected.supply_type === "inter_state" ? "IGST · inter-state" : "CGST + SGST · intra-state"}</strong>
                 </div>
                 <div>
                   <span>Reverse charge</span>
@@ -4108,10 +4307,11 @@ export default function Home() {
                     <tr>
                       <th>S No.</th>
                       <th>Description of goods / services</th>
-                      <th>SAC / HSN</th>
+                      <th>HSN</th>
+                      <th>GST</th>
                       <th>Qty</th>
                       <th>Rate</th>
-                      <th>Amount</th>
+                      <th>Taxable value</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -4119,7 +4319,8 @@ export default function Home() {
                       <tr key={index}>
                         <td>{index + 1}</td>
                         <td>{line.description}</td>
-                        <td>{selected.sac_code || "—"}</td>
+                        <td>{line.hsn_code || selected.sac_code || "—"}</td>
+                        <td>{percentFromBps(line.gst_rate_bps || 0)}%</td>
                         <td>{line.quantity}</td>
                         <td>
                           {money(line.unit_price_minor, selected.currency)}
@@ -4127,7 +4328,7 @@ export default function Home() {
                         <td>
                           <strong>
                             {money(
-                              Number(line.unit_price_minor) * line.quantity,
+                              line.taxable_minor ?? Number(line.unit_price_minor) * line.quantity,
                               selected.currency,
                             )}
                           </strong>
@@ -4137,7 +4338,7 @@ export default function Home() {
                   </tbody>
                   <tfoot>
                     <tr>
-                      <th colSpan={5}>Subtotal</th>
+                      <th colSpan={6}>Subtotal</th>
                       <td>
                         {money(
                           selected.lines.reduce(
@@ -4151,13 +4352,13 @@ export default function Home() {
                       </td>
                     </tr>
                     <tr>
-                      <th colSpan={5}>Less: discount</th>
+                      <th colSpan={6}>Less: discount</th>
                       <td>
                         {money(selected.discount_minor || 0, selected.currency)}
                       </td>
                     </tr>
                     <tr>
-                      <th colSpan={5}>
+                      <th colSpan={6}>
                         CGST @ {percentFromBps(selected.cgst_rate_bps || 0)}
                       </th>
                       <td>
@@ -4165,7 +4366,7 @@ export default function Home() {
                       </td>
                     </tr>
                     <tr>
-                      <th colSpan={5}>
+                      <th colSpan={6}>
                         SGST @ {percentFromBps(selected.sgst_rate_bps || 0)}
                       </th>
                       <td>
@@ -4173,7 +4374,7 @@ export default function Home() {
                       </td>
                     </tr>
                     <tr>
-                      <th colSpan={5}>
+                      <th colSpan={6}>
                         IGST @ {percentFromBps(selected.igst_rate_bps || 0)}
                       </th>
                       <td>
@@ -4181,7 +4382,11 @@ export default function Home() {
                       </td>
                     </tr>
                     <tr className="invoice-grand-total">
-                      <th colSpan={5}>TOTAL AMOUNT</th>
+                      <th colSpan={6}>Round-off</th>
+                      <td>{money(selected.round_off_minor || 0, selected.currency)}</td>
+                    </tr>
+                    <tr className="invoice-grand-total">
+                      <th colSpan={6}>TOTAL AMOUNT</th>
                       <td>{money(selected.total_minor, selected.currency)}</td>
                     </tr>
                   </tfoot>
@@ -4270,6 +4475,7 @@ export default function Home() {
                   )}
                 </strong>
               </div>
+              <p className="invoice-total-words"><strong>Amount in words:</strong> {selected.total_words || "Amount in words is available on newly issued GST invoices."}</p>
               <footer className="invoice-paper-footer">
                 Generated by Velrona One · Billing ERP
               </footer>
@@ -4684,7 +4890,7 @@ function InvoiceTable({
 }
 
 function NavIcon({ kind }: { kind: Tab }) {
-  const paths: Record<Tab, React.ReactNode> = {
+  const paths: Partial<Record<Tab, React.ReactNode>> = {
     overview: (
       <>
         <rect x="3" y="3" width="7" height="7" rx="1" />
