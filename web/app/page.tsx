@@ -308,6 +308,7 @@ function ProductLanding({
         <nav className="product-nav" aria-label="Product navigation">
           <a href="#features">Features</a>
           <a href="#billing">Billing &amp; GST</a>
+          <a href="#inventory">Inventory</a>
           <a href="#workflow">How it works</a>
         </nav>
         <div className="product-header-actions">
@@ -322,12 +323,12 @@ function ProductLanding({
 
       <section className="product-hero" id="top">
         <div className="product-hero-copy">
-          <p className="product-eyebrow"><span /> BILLING, MADE CLEAR</p>
-          <h1>Stay on top of every invoice, payment and customer.</h1>
+          <p className="product-eyebrow"><span /> BILLING AND STOCK, IN ONE WORKSPACE</p>
+          <h1>Keep billing and inventory moving together.</h1>
           <p className="product-hero-description">
-            Velrona One brings day-to-day billing into one calm workspace—from
-            GST-ready invoices and payment tracking to customer records and
-            useful reports.
+            Velrona One brings your everyday business work into one clear
+            workspace. Create GST-ready invoices, track payments, manage
+            products and keep an eye on stock levels.
           </p>
           <div className="product-hero-actions">
             <button className="product-button product-button-dark" onClick={onCreateWorkspace}>
@@ -340,16 +341,16 @@ function ProductLanding({
           <p className="product-trial-note">Start with a 30-day trial. No card required.</p>
         </div>
 
-        <div className="product-preview-wrap" aria-label="Illustrative Velrona One billing dashboard">
+        <div className="product-preview-wrap" aria-label="Illustrative Velrona One billing and inventory dashboard">
           <div className="product-preview-glow" />
           <div className="product-preview-window">
             <div className="product-preview-sidebar">
               <div className="product-preview-logo"><img src="/velrona-mark.png" alt="" /><span>Velrona One</span></div>
               <span className="product-preview-nav-active"><i /> Overview</span>
               <span><i /> Invoices</span>
+              <span><i /> Inventory</span>
               <span><i /> Customers</span>
-              <span><i /> GST reports</span>
-              <div className="product-preview-sidebar-foot">Billing workspace</div>
+              <div className="product-preview-sidebar-foot">Business workspace</div>
             </div>
             <div className="product-preview-content">
               <div className="product-preview-topline">
@@ -357,12 +358,12 @@ function ProductLanding({
                 <span className="product-preview-date">Sample workspace</span>
               </div>
               <div className="product-preview-welcome">
-                <div><small>YOUR BILLING AT A GLANCE</small><strong>Good morning</strong></div>
+                <div><small>YOUR OPERATIONS AT A GLANCE</small><strong>Good morning</strong></div>
                 <span className="product-preview-avatar">V</span>
               </div>
               <div className="product-preview-stats">
                 <div><small>Outstanding</small><strong>₹ 48,500</strong><em>Open invoice balance</em></div>
-                <div><small>Issued invoices</small><strong>18</strong><em>In this period</em></div>
+                <div><small>Products stocked</small><strong>24</strong><em>3 need attention</em></div>
                 <div><small>Payments received</small><strong>₹ 1.2L</strong><em>Recorded this month</em></div>
               </div>
               <div className="product-preview-lower">
@@ -384,13 +385,14 @@ function ProductLanding({
               </div>
             </div>
           </div>
-          <div className="product-preview-caption"><span className="product-online-dot" /> A clearer view of your billing day</div>
+          <div className="product-preview-caption"><span className="product-online-dot" /> A clearer view of billing and stock</div>
         </div>
       </section>
 
       <section className="product-trust-strip" aria-label="Velrona One capabilities">
-        <span>BUILT FOR EVERYDAY BILLING</span>
+        <span>BUILT FOR EVERYDAY OPERATIONS</span>
         <div><i>✓</i> GST-ready invoices</div>
+        <div><i>✓</i> Stock control</div>
         <div><i>✓</i> Payment tracking</div>
         <div><i>✓</i> Customer records</div>
         <div><i>✓</i> GST reports</div>
@@ -398,9 +400,9 @@ function ProductLanding({
 
       <section className="product-section" id="features">
         <div className="product-section-heading">
-          <p className="product-eyebrow">ONE WORKSPACE, THE WHOLE BILLING CYCLE</p>
-          <h2>From first invoice to month-end, keep the details together.</h2>
-          <p>Less switching between sheets and screens. More clarity on what’s issued, what’s paid and what needs attention.</p>
+          <p className="product-eyebrow">ONE WORKSPACE FOR YOUR DAILY OPERATIONS</p>
+          <h2>Bring invoices, customers and stock into view.</h2>
+          <p>Move between billing and inventory tools while keeping the everyday details easy to find and act on.</p>
         </div>
         <div className="product-feature-grid">
           <article className="product-feature-card product-feature-invoice" id="billing">
@@ -412,6 +414,18 @@ function ProductLanding({
               <div><span>INVOICE</span><strong>INV-024</strong><em>ISSUED</em></div>
               <div><small>BILL TO</small><b>Meera Studio</b></div>
               <div className="product-invoice-total"><small>Balance due</small><strong>₹ 24,780.00</strong></div>
+            </div>
+          </article>
+          <article className="product-feature-card product-feature-inventory" id="inventory">
+            <span className="product-feature-icon">▦</span>
+            <p className="product-eyebrow">INVENTORY &amp; STOCK</p>
+            <h3>Know what you have on hand.</h3>
+            <p>Keep a product list, record stock coming in or going out, and spot items that need replenishing.</p>
+            <div className="product-stock-mini">
+              <div className="product-stock-heading"><span>PRODUCT</span><span>ON HAND</span></div>
+              <div><span><i className="product-stock-dot" />Packaging box</span><b>128 pcs</b></div>
+              <div><span><i className="product-stock-dot product-stock-dot-low" />Coffee beans</span><b>8 kg <em>Low stock</em></b></div>
+              <div className="product-stock-foot"><span>Stock movements</span><strong>View activity →</strong></div>
             </div>
           </article>
           <article className="product-feature-card product-feature-gst">
@@ -435,24 +449,31 @@ function ProductLanding({
             <p>Record partial or full payments, manage recurring invoice schedules and follow up on open balances.</p>
             <div className="product-payment-mini"><div><span>Collected</span><b>₹ 1,20,000</b></div><div className="product-payment-progress"><i /></div><small>Payments recorded against invoices</small></div>
           </article>
+          <article className="product-feature-card">
+            <span className="product-feature-icon">⌁</span>
+            <p className="product-eyebrow">REPORTS &amp; FINANCE</p>
+            <h3>Get a useful view of the numbers.</h3>
+            <p>Review GST totals and keep your chart of accounts close to the billing activity behind them.</p>
+            <div className="product-report-mini"><span>Sales this month <b>₹ 1,84,500</b></span><div><i style={{ height: "42%" }} /><i style={{ height: "61%" }} /><i style={{ height: "48%" }} /><i style={{ height: "78%" }} /><i style={{ height: "92%" }} /><i style={{ height: "68%" }} /></div><small>Monthly billing activity</small></div>
+          </article>
         </div>
       </section>
 
       <section className="product-workflow" id="workflow">
         <div className="product-workflow-heading">
           <p className="product-eyebrow">A SIMPLE WAY TO GET STARTED</p>
-          <h2>Set up once. Get on with billing.</h2>
-          <p>Bring your company details into your workspace, then manage your billing in a consistent flow.</p>
+          <h2>Choose the tools that fit your work.</h2>
+          <p>Set up your business once, then open the Velrona One workspace you want to use.</p>
         </div>
         <div className="product-steps">
           <article><span>01</span><div><h3>Add your company profile</h3><p>Enter your legal name, GST details and registered business address for your invoice profile.</p></div></article>
-          <article><span>02</span><div><h3>Set up customers and invoices</h3><p>Save customer details, create an invoice and choose the tax treatment that fits the transaction.</p></div></article>
-          <article><span>03</span><div><h3>Track payments and reports</h3><p>Record what comes in, keep open balances visible and review your billing activity.</p></div></article>
+          <article><span>02</span><div><h3>Choose a Velrona One tool</h3><p>Open Billing &amp; Invoicing or Inventory &amp; Stock for the work you want to manage.</p></div></article>
+          <article><span>03</span><div><h3>Keep your work moving</h3><p>Create invoices, follow payments, manage products and review stock activity in your selected workspace.</p></div></article>
         </div>
       </section>
 
       <section className="product-cta">
-        <div><p className="product-eyebrow">YOUR BILLING, IN BETTER ORDER</p><h2>Bring your billing work into one clear view.</h2><p>Set up a Velrona One workspace and see how it fits your day-to-day billing.</p></div>
+        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Start with the Velrona One tool you need.</h2><p>Set up your business, choose Billing or Inventory, and get your workspace ready.</p></div>
         <div className="product-cta-actions"><button className="product-button product-button-light" onClick={onCreateWorkspace}>Create your workspace <span aria-hidden="true">→</span></button><button className="product-cta-signin" onClick={onSignIn}>Already have a workspace? Sign in</button></div>
         <span className="product-cta-orbit product-cta-orbit-one" /><span className="product-cta-orbit product-cta-orbit-two" />
       </section>

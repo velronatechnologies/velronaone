@@ -3665,6 +3665,9 @@ tbody tr:hover {
 .product-feature-gst {
   background: linear-gradient(145deg, #fff, #f8fbff);
 }
+.product-feature-inventory {
+  background: linear-gradient(145deg, #f5f9ff, #fff 70%);
+}
 .product-invoice-mini,
 .product-tax-mini,
 .product-payment-mini {
@@ -3801,6 +3804,83 @@ tbody tr:hover {
   color: #8791a0;
   font-size: 9px;
 }
+.product-stock-mini,
+.product-report-mini {
+  background: #fff;
+  border: 1px solid #e7ebf1;
+  border-radius: 9px;
+  margin-top: 24px;
+  padding: 14px 15px;
+}
+.product-stock-mini > div {
+  align-items: center;
+  border-bottom: 1px solid #eef1f5;
+  display: flex;
+  justify-content: space-between;
+  padding: 10px 0;
+}
+.product-stock-heading {
+  color: #8791a0;
+  font-size: 8px;
+  letter-spacing: .04em !important;
+}
+.product-stock-mini > div:not(.product-stock-heading):not(.product-stock-foot) {
+  color: #445168;
+  font-size: 10px;
+}
+.product-stock-mini b {
+  color: #263249;
+  font-size: 10px;
+}
+.product-stock-mini b em {
+  background: #fff3dc;
+  border-radius: 8px;
+  color: #93631b;
+  font-size: 8px;
+  font-style: normal;
+  margin-left: 4px;
+  padding: 3px 6px;
+}
+.product-stock-dot {
+  background: #48a57e;
+  border-radius: 50%;
+  display: inline-block;
+  height: 6px;
+  margin-right: 7px;
+  width: 6px;
+}
+.product-stock-dot-low { background: #e1a644; }
+.product-stock-mini .product-stock-foot {
+  border-bottom: 0;
+  color: #7a8596;
+  font-size: 9px;
+  padding-bottom: 0;
+}
+.product-stock-foot strong { color: #3977d4; font-size: 9px; }
+.product-report-mini > span {
+  align-items: center;
+  color: #7a8596;
+  display: flex;
+  font-size: 10px;
+  justify-content: space-between;
+}
+.product-report-mini > span b { color: #273249; font-size: 13px; }
+.product-report-mini > div {
+  align-items: end;
+  border-bottom: 1px solid #e8edf4;
+  display: flex;
+  gap: 9px;
+  height: 72px;
+  margin: 13px 0 7px;
+  padding: 0 6px;
+}
+.product-report-mini > div i {
+  background: linear-gradient(180deg, #85acee, #3977d4);
+  border-radius: 3px 3px 0 0;
+  flex: 1;
+  min-height: 10px;
+}
+.product-report-mini > small { color: #8791a0; font-size: 9px; }
 .product-workflow {
   background: #f7f9fc;
   border-bottom: 1px solid #edf0f4;
