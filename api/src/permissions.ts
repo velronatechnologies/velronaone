@@ -35,6 +35,12 @@ export function permissionFor(method: string, rawPath: string): Permission | nul
   if (path === "/workspace/audit") return "settings.users";
   if (path.startsWith("/imports/")) return "settings.import";
   if (path.startsWith("/exports/")) return "reports.export";
+  if (path === "/reports/owner-dashboard" || path === "/reports/sales-register") return "reports.sales";
+  if (path === "/reports/purchase-register") return "purchase.view";
+  if (path === "/reports/stock") return "inventory.view";
+  if (path === "/reports/profit") return "reports.profit";
+  if (path === "/reports/gst-summary") return "reports.gst";
+  if (path === "/reports/money") return "billing.outstanding";
   if (path === "/finance/reports/core") return "reports.sales";
   if (path === "/finance/reports/gst" || path === "/purchase-reports") return "reports.gst";
   if (path === "/finance/reports/outstanding" || path === "/finance/reports/customer-outstanding" || path === "/finance/payment-reminders" || path === "/customers" || /^\/customers\/[^/]+\/ledger$/.test(path) || /^\/customers\/[^/]+\/invoices\/[^/]+\/reminder-link$/.test(path)) return "billing.outstanding";

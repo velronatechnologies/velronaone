@@ -5363,3 +5363,34 @@ tbody tr:hover {
   color: #25324a;
   background: #fff;
 }
+
+.owner-dashboard-snapshot { margin: 0 0 22px; }
+.owner-dashboard-filter { display:flex; flex-wrap:wrap; gap:8px; margin: 0 0 18px; }
+.owner-dashboard-filter select,.owner-dashboard-filter input { min-height:38px; border:1px solid #dfe5ee; border-radius:9px; padding:0 11px; color:#182234; background:#fff; }
+.owner-dashboard-kpis { grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); }
+.report-stat-grid { margin: 0 0 18px; }
+.report-action-row { display:flex; gap:8px; align-items:center; }
+.report-range-note { display:flex; align-items:end; padding-bottom:10px; }
+.report-chart-grid { margin: 0 0 18px; }
+.report-bars { display:grid; gap:13px; }
+.report-bar-row { display:grid; grid-template-columns:minmax(90px,1.1fr) minmax(60px,2fr) auto; gap:10px; align-items:center; font-size:12px; }
+.report-bar-row > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#536078; }
+.report-bar-row > div { height:9px; background:#edf1f7; border-radius:8px; overflow:hidden; }
+.report-bar-row i { display:block; height:100%; background:#2a6bc9; border-radius:8px; }
+.report-bar-row strong { font-size:12px; font-weight:600; }
+.report-alert-list { border:1px solid #e7ebf2; border-radius:11px; padding:14px; min-width:0; }
+.report-alert-list h3 { display:flex; align-items:center; justify-content:space-between; margin:0 0 8px; font-size:14px; }
+.report-alert-list h3 span { color:#2a6bc9; }
+.report-alert-list ul { margin:0; padding-left:18px; color:#536078; font-size:12px; line-height:1.65; }
+.report-gst-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:10px; margin:14px 0 20px; }
+.report-gst-tile { display:grid; gap:7px; background:#f7f9fc; border:1px solid #e7ebf2; border-radius:10px; padding:13px; }
+.report-gst-tile small { color:#69758a; }
+.report-gst-tile strong { font-size:17px; }
+.report-cancelled { margin-top:14px; border-top:1px solid #e7ebf2; padding-top:12px; }
+.report-cancelled summary { cursor:pointer; color:#a44444; font-weight:600; }
+@media print {
+  body { background:#fff !important; }
+  .sidebar,.topbar,.page-heading,.report-controls button,.report-controls select,.report-controls input { display:none !important; }
+  .main-wrap,.content { width:100% !important; margin:0 !important; padding:0 !important; }
+  .panel,.stat-card { break-inside:avoid; box-shadow:none !important; }
+}
