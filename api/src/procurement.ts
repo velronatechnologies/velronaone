@@ -519,7 +519,11 @@ export class ProcurementController {
     if(!supplier)throw new NotFoundException("Supplier not found.");
     const [purchases,payments]=await Promise.all([
       query("SELECT id,number,purchase_date AS date,total_minor AS amount_minor,'purchase' AS type,status FROM finance.purchases WHERE organization_id=$1 AND supplier_id=$2 AND status IN ('confirmed','posted','draft','cancelled','void')",[org,id]),
-      query("SELECT id,reference,paid_at AS date,amount_minor,'payment' AS type,payment_mode,purchase_id,notes FROM finance.supplier_payments WHERE organization_id=$1 AND supplier_id=$2",[org,id]),
+      query(`SELECT sp.id,sp.reference,sp.paid_at AS date,sp.amount_minor,'payment' AS type,sp.payment_mode,
+        (SELECT a.purchase_id FROM finance.supplier_payment_allocations a
+         WHERE a.organization_id=sp.organization_id AND a.payment_id=sp.id
+         ORDER BY a.created_at LIMIT 1) AS purchase_id,sp.notes
+       FROM finance.supplier_payments sp WHERE sp.organization_id=$1 AND sp.supplier_id=$2`,[org,id]),
     ]);
     const allocations=await query("SELECT payment_id,purchase_id,amount_minor FROM finance.supplier_payment_allocations WHERE organization_id=$1 AND supplier_id=$2",[org,id]);
     const purchased=purchases.rows.filter((row)=>activePurchase(row.status)).reduce((sum,row)=>sum+Number(row.amount_minor),0);
