@@ -18,7 +18,7 @@ assert.equal(ledger.data.receipts.length,1);assert.equal(ledger.data.receipts[0]
 const report=await request('/finance/reports/outstanding','GET',undefined,token);
 assert.equal(report.status,200);
 assert.equal(report.data.find((row)=>row.id===first.id).ageing_bucket,'31_60');
-assert.equal(report.data.find((row)=>row.id===third.id).ageing_bucket,'0_30');
+assert.equal(report.data.find((row)=>row.id===third.id).ageing_bucket,'not_due');
 assert.equal(report.data.some((row)=>row.id===second.id),false);
 const summary=await request('/finance/dashboard/summary','GET',undefined,token);
 assert.equal(summary.status,200);
