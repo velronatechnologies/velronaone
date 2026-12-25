@@ -376,7 +376,8 @@ function ProductLanding({
         <nav className="product-nav" aria-label="Product navigation">
           <a href="#features">Features</a>
           <a href="#billing">Billing &amp; GST</a>
-          <a href="#inventory">Inventory</a>
+          <a href="#inventory">Inventory &amp; stock</a>
+          <a href="#purchasing">Purchases &amp; suppliers</a>
           <a href="#workflow">How it works</a>
         </nav>
         <div className="product-header-actions">
@@ -391,12 +392,13 @@ function ProductLanding({
 
       <section className="product-hero" id="top">
         <div className="product-hero-copy">
-          <p className="product-eyebrow"><span /> BILLING AND STOCK, IN ONE WORKSPACE</p>
-          <h1>Keep billing and inventory moving together.</h1>
+          <p className="product-eyebrow"><span /> PURCHASING, BILLING AND STOCK, CONNECTED</p>
+          <h1>Keep purchases, stock and invoices in sync.</h1>
           <p className="product-hero-description">
-            Velrona One brings your everyday business work into one clear
-            workspace. Create GST-ready invoices, track payments, manage
-            products and keep an eye on stock levels.
+            Velrona One brings suppliers, purchases, stock and billing into one
+            workspace. Receive purchased products into stock, create GST-ready
+            invoices from the same catalogue, and track what customers and
+            suppliers still owe.
           </p>
           <div className="product-hero-actions">
             <button className="product-button product-button-dark" onClick={onCreateWorkspace}>
@@ -409,7 +411,7 @@ function ProductLanding({
           <p className="product-trial-note">Start with a 30-day trial. No card required.</p>
         </div>
 
-        <div className="product-preview-wrap" aria-label="Illustrative Velrona One billing and inventory dashboard">
+        <div className="product-preview-wrap" aria-label="Illustrative Velrona One billing, inventory and purchasing dashboard">
           <div className="product-preview-glow" />
           <div className="product-preview-window">
             <div className="product-preview-sidebar">
@@ -417,7 +419,8 @@ function ProductLanding({
               <span className="product-preview-nav-active"><i /> Overview</span>
               <span><i /> Invoices</span>
               <span><i /> Inventory</span>
-              <span><i /> Customers</span>
+              <span><i /> Purchases</span>
+              <span><i /> Suppliers</span>
               <div className="product-preview-sidebar-foot">Business workspace</div>
             </div>
             <div className="product-preview-content">
@@ -430,9 +433,9 @@ function ProductLanding({
                 <span className="product-preview-avatar">V</span>
               </div>
               <div className="product-preview-stats">
-                <div><small>Outstanding</small><strong>₹ 48,500</strong><em>Open invoice balance</em></div>
+                <div><small>Supplier payable</small><strong>₹ 32,400</strong><em>Open purchase balance</em></div>
                 <div><small>Products stocked</small><strong>24</strong><em>3 need attention</em></div>
-                <div><small>Payments received</small><strong>₹ 1.2L</strong><em>Recorded this month</em></div>
+                <div><small>Purchases received</small><strong>₹ 1.2L</strong><em>Recorded this month</em></div>
               </div>
               <div className="product-preview-lower">
                 <div className="product-preview-chart-card">
@@ -445,32 +448,32 @@ function ProductLanding({
                   <div className="product-preview-chart-labels"><span>Jul</span><span>Aug</span><span>Sep</span><span>Oct</span><span>Nov</span><span>Dec</span></div>
                 </div>
                 <div className="product-preview-invoices">
-                  <div className="product-preview-card-title"><strong>Recent invoices</strong><span>View all →</span></div>
-                  <div><span><b>INV-024</b><small>Meera Studio</small></span><strong>₹ 24,780</strong><em>Issued</em></div>
-                  <div><span><b>INV-023</b><small>Northline Works</small></span><strong>₹ 18,000</strong><em className="paid">Paid</em></div>
-                  <div><span><b>INV-022</b><small>Greenfield Co.</small></span><strong>₹ 9,500</strong><em>Due soon</em></div>
+                  <div className="product-preview-card-title"><strong>Recent purchases</strong><span>View all →</span></div>
+                  <div><span><b>PUR-028</b><small>Aruna Office Supply</small></span><strong>₹ 24,780</strong><em className="paid">Received</em></div>
+                  <div><span><b>PUR-027</b><small>Northline Traders</small></span><strong>₹ 18,000</strong><em>Partial</em></div>
+                  <div><span><b>PUR-026</b><small>Greenfield Goods</small></span><strong>₹ 9,500</strong><em>Due soon</em></div>
                 </div>
               </div>
             </div>
           </div>
-          <div className="product-preview-caption"><span className="product-online-dot" /> A clearer view of billing and stock</div>
+          <div className="product-preview-caption"><span className="product-online-dot" /> One stock balance across purchases and invoices</div>
         </div>
       </section>
 
       <section className="product-trust-strip" aria-label="Velrona One capabilities">
         <span>BUILT FOR EVERYDAY OPERATIONS</span>
         <div><i>✓</i> GST-ready invoices</div>
-        <div><i>✓</i> Stock control</div>
-        <div><i>✓</i> Payment tracking</div>
-        <div><i>✓</i> Customer records</div>
+        <div><i>✓</i> Purchase-to-stock updates</div>
+        <div><i>✓</i> Supplier balances</div>
+        <div><i>✓</i> Customer payments</div>
         <div><i>✓</i> GST reports</div>
       </section>
 
       <section className="product-section" id="features">
         <div className="product-section-heading">
           <p className="product-eyebrow">ONE WORKSPACE FOR YOUR DAILY OPERATIONS</p>
-          <h2>Bring invoices, customers and stock into view.</h2>
-          <p>Move between billing and inventory tools while keeping the everyday details easy to find and act on.</p>
+          <h2>One connected ERP from purchase to payment.</h2>
+          <p>Purchases and invoices use the same product catalogue and stock ledger, so your team can follow goods and balances through one business workspace.</p>
         </div>
         <div className="product-feature-grid">
           <article className="product-feature-card product-feature-invoice" id="billing">
@@ -496,18 +499,41 @@ function ProductLanding({
               <div className="product-stock-foot"><span>Stock movements</span><strong>View activity →</strong></div>
             </div>
           </article>
+          <article className="product-feature-card product-feature-purchase" id="purchasing">
+            <span className="product-feature-icon">↙</span>
+            <p className="product-eyebrow">PURCHASES</p>
+            <h3>Receive stock when you confirm a purchase.</h3>
+            <p>Record the supplier invoice, purchase date, product quantities, discounts and GST. Drafts leave stock untouched; confirming a purchase adds its quantities to the shared stock ledger.</p>
+            <div className="product-purchase-mini">
+              <div><span>PURCHASE</span><strong>PUR-028</strong><em>CONFIRMED</em></div>
+              <div><small>SUPPLIER</small><b>Aruna Office Supply</b></div>
+              <div className="product-purchase-total"><small>Stock received</small><strong>+50 units</strong></div>
+            </div>
+          </article>
+          <article className="product-feature-card product-feature-supplier">
+            <span className="product-feature-icon">◎</span>
+            <p className="product-eyebrow">SUPPLIERS &amp; PAYABLES</p>
+            <h3>Keep supplier balances clear.</h3>
+            <p>Maintain supplier details, review purchase and payment history, record part payments or advances, and see pending balances with due-date ageing.</p>
+            <div className="product-supplier-mini">
+              <div><span>Aruna Office Supply</span><b>Supplier ledger</b></div>
+              <div><span>Purchases</span><strong>₹ 50,000.00</strong></div>
+              <div><span>Payments</span><strong>₹ 20,000.00</strong></div>
+              <div className="product-supplier-balance"><span>Payable balance</span><strong>₹ 30,000.00</strong></div>
+            </div>
+          </article>
           <article className="product-feature-card product-feature-gst">
             <span className="product-feature-icon">▤</span>
             <p className="product-eyebrow">GST &amp; REPORTING</p>
-            <h3>See the tax detail behind the total.</h3>
-            <p>Capture GSTIN and billing addresses, set tax rates on invoices, and review sales totals in a date-filtered GST report.</p>
+            <h3>See the tax detail behind every total.</h3>
+            <p>Review CGST, SGST and IGST across sales and purchases, with HSN and GST rates carried from your shared product records.</p>
             <div className="product-tax-mini"><span>Taxable value <b>₹ 21,000.00</b></span><span>CGST <b>₹ 1,890.00</b></span><span>SGST <b>₹ 1,890.00</b></span><strong>Total <b>₹ 24,780.00</b></strong></div>
           </article>
           <article className="product-feature-card">
             <span className="product-feature-icon">◎</span>
-            <p className="product-eyebrow">CUSTOMERS</p>
-            <h3>Keep customer billing details close.</h3>
-            <p>Maintain customer contacts and tax details, then bring them into new invoices without re-entering the basics.</p>
+            <p className="product-eyebrow">CUSTOMERS &amp; COLLECTIONS</p>
+            <h3>Keep customer details and balances close.</h3>
+            <p>Maintain customer contacts and tax details, record payments against invoices, and review pending balances with ageing.</p>
             <div className="product-customer-mini"><span>MS</span><div><strong>Meera Studio</strong><small>GSTIN on file · Billing contact saved</small></div><b>Active</b></div>
           </article>
           <article className="product-feature-card">
@@ -519,10 +545,10 @@ function ProductLanding({
           </article>
           <article className="product-feature-card">
             <span className="product-feature-icon">⌁</span>
-            <p className="product-eyebrow">REPORTS &amp; FINANCE</p>
-            <h3>Get a useful view of the numbers.</h3>
-            <p>Review GST totals and keep your chart of accounts close to the billing activity behind them.</p>
-            <div className="product-report-mini"><span>Sales this month <b>₹ 1,84,500</b></span><div><i style={{ height: "42%" }} /><i style={{ height: "61%" }} /><i style={{ height: "48%" }} /><i style={{ height: "78%" }} /><i style={{ height: "92%" }} /><i style={{ height: "68%" }} /></div><small>Monthly billing activity</small></div>
+            <p className="product-eyebrow">REPORTS &amp; WORKSPACE</p>
+            <h3>Get a useful view of daily operations.</h3>
+            <p>Review sales, stock value, low-stock items, customer receivables, supplier payables and GST totals. Use roles and audit history to support your team.</p>
+            <div className="product-report-mini"><span>Sales this month <b>₹ 1,84,500</b></span><div><i style={{ height: "42%" }} /><i style={{ height: "61%" }} /><i style={{ height: "48%" }} /><i style={{ height: "78%" }} /><i style={{ height: "92%" }} /><i style={{ height: "68%" }} /></div><small>Monthly business activity</small></div>
           </article>
         </div>
       </section>
@@ -531,17 +557,17 @@ function ProductLanding({
         <div className="product-workflow-heading">
           <p className="product-eyebrow">A SIMPLE WAY TO GET STARTED</p>
           <h2>Choose the tools that fit your work.</h2>
-          <p>Set up your business once, then open the Velrona One workspace you want to use.</p>
+          <p>Set up your business once, then use Billing, Inventory and Purchase &amp; Supplier Management in the same workspace.</p>
         </div>
         <div className="product-steps">
           <article><span>01</span><div><h3>Add your company profile</h3><p>Enter your legal name, GST details and registered business address for your invoice profile.</p></div></article>
-          <article><span>02</span><div><h3>Choose a Velrona One tool</h3><p>Open Billing &amp; Invoicing or Inventory &amp; Stock for the work you want to manage.</p></div></article>
-          <article><span>03</span><div><h3>Keep your work moving</h3><p>Create invoices, follow payments, manage products and review stock activity in your selected workspace.</p></div></article>
+          <article><span>02</span><div><h3>Open the tools you need</h3><p>Use Billing &amp; Invoicing, Inventory &amp; Stock, and Purchase &amp; Suppliers without changing workspaces.</p></div></article>
+          <article><span>03</span><div><h3>Keep stock and balances in sync</h3><p>Confirm purchases to receive stock, issue invoices to reduce it, then follow customer collections and supplier payables.</p></div></article>
         </div>
       </section>
 
       <section className="product-cta">
-        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Start with the Velrona One tool you need.</h2><p>Set up your business, choose Billing or Inventory, and get your workspace ready.</p></div>
+        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Bring your daily business work together.</h2><p>Set up once, then manage invoices, inventory, purchases, suppliers and payments in one workspace.</p></div>
         <div className="product-cta-actions"><button className="product-button product-button-light" onClick={onCreateWorkspace}>Create your workspace <span aria-hidden="true">→</span></button><button className="product-cta-signin" onClick={onSignIn}>Already have a workspace? Sign in</button></div>
         <span className="product-cta-orbit product-cta-orbit-one" /><span className="product-cta-orbit product-cta-orbit-two" />
       </section>

@@ -4021,9 +4021,17 @@ tbody tr:hover {
 .product-feature-inventory {
   background: linear-gradient(145deg, #f5f9ff, #fff 70%);
 }
+.product-feature-purchase {
+  background: linear-gradient(145deg, #f8fbff, #fff 72%);
+}
+.product-feature-supplier {
+  background: linear-gradient(145deg, #f7fbf9, #fff 72%);
+}
 .product-invoice-mini,
 .product-tax-mini,
-.product-payment-mini {
+.product-payment-mini,
+.product-purchase-mini,
+.product-supplier-mini {
   background: #fff;
   border: 1px solid #e7ebf1;
   border-radius: 9px;
@@ -4073,6 +4081,82 @@ tbody tr:hover {
 }
 .product-invoice-total strong {
   font-size: 15px;
+}
+.product-purchase-mini > div:first-child {
+  align-items: center;
+  border-bottom: 1px solid #eef1f5;
+  display: flex;
+  gap: 10px;
+  padding-bottom: 11px;
+}
+.product-purchase-mini > div:first-child span,
+.product-purchase-mini small,
+.product-supplier-mini > div > span {
+  color: #758197;
+  font-size: 10px;
+}
+.product-purchase-mini > div:first-child strong {
+  font-size: 12px;
+}
+.product-purchase-mini > div:first-child em {
+  background: #e8f7ef;
+  border-radius: 9px;
+  color: #287752;
+  font-size: 8px;
+  font-style: normal;
+  margin-left: auto;
+  padding: 4px 7px;
+}
+.product-purchase-mini > div:nth-child(2) {
+  display: grid;
+  gap: 3px;
+  padding: 11px 0;
+}
+.product-purchase-mini > div:nth-child(2) b {
+  font-size: 12px;
+}
+.product-purchase-total {
+  align-items: center;
+  border-top: 1px solid #eef1f5;
+  display: flex;
+  justify-content: space-between;
+  padding-top: 10px;
+}
+.product-purchase-total strong {
+  color: #287752;
+  font-size: 15px;
+}
+.product-supplier-mini {
+  display: grid;
+  gap: 10px;
+}
+.product-supplier-mini > div {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+.product-supplier-mini > div:first-child {
+  border-bottom: 1px solid #eef1f5;
+  display: grid;
+  gap: 4px;
+  padding-bottom: 10px;
+}
+.product-supplier-mini > div:first-child b {
+  color: #68768a;
+  font-size: 10px;
+  font-weight: 500;
+}
+.product-supplier-mini > div > strong {
+  color: #273249;
+  font-size: 11px;
+}
+.product-supplier-mini > .product-supplier-balance {
+  border-top: 1px solid #eef1f5;
+  padding-top: 10px;
+}
+.product-supplier-mini > .product-supplier-balance strong {
+  color: #2a6bc9;
+  font-size: 14px;
 }
 .product-tax-mini {
   display: grid;
