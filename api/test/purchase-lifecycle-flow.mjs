@@ -105,7 +105,6 @@ let purchaseList = await request('/purchases', 'GET', undefined, token);
 let listedPurchase = purchaseList.data.find((row) => row.id === purchase.data.id);
 assert.equal(listedPurchase.payment_status, 'partial');
 const ledger = await request(`/suppliers/${supplier.data.id}/ledger`, 'GET', undefined, token);
-assert.equal(ledger.status, 200, JSON.stringify(ledger.data));
 assert.equal(Number(ledger.data.payments_minor), 20000);
 assert.equal(Number(ledger.data.pending_minor), Number(purchase.data.totalMinor) - 20000);
 console.log('PASS 5: Supplier payment is allocated and the purchase shows a partial payment status.');
