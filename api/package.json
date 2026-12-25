@@ -8,8 +8,12 @@
     "start": "node dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "db:migrate": "ts-node --transpile-only src/migrate.ts",
-    "test:integration": "node --env-file=.env test/finance-flow.mjs",
-    "test:shared-erp": "node test/shared-erp-flow.mjs"
+    "test:integration": "node test/finance-flow.mjs",
+    "test:shared-erp": "node test/shared-erp-flow.mjs",
+    "test:gst": "node test/gst-flow.mjs",
+    "test:purchases": "node test/purchase-flow.mjs",
+    "test:receivables": "node test/receivables-flow.mjs",
+    "test:next-phase": "node test/next-phase-flow.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

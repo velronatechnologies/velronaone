@@ -1553,6 +1553,32 @@ td strong {
   }
 }
 
+.invoice-share-link {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 12px 0 18px;
+}
+.invoice-share-link label { min-width: min(100%, 360px); flex: 1; }
+.invoice-share-link input { width: 100%; margin-top: 5px; }
+.invoice-total-words {
+  margin: 18px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line, #dce3ed);
+  border-radius: 10px;
+  color: var(--muted, #667085);
+}
+.shared-invoice-page { max-width: 1120px; margin: 0 auto; padding: 32px 20px 60px; }
+.shared-invoice-actions { display:flex; justify-content:space-between; align-items:center; gap:14px; margin-bottom:14px; color:#667085; }
+.shared-invoice-page .invoice-paper { background:#fff; }
+@media print {
+  body { background:#fff !important; }
+  .shared-invoice-page { max-width:none; padding:0; }
+  .shared-invoice-actions { display:none !important; }
+  .shared-invoice-page .invoice-paper { border:0; box-shadow:none; }
+}
+
 .brand-mark img {
   width: 30px;
   height: 30px;

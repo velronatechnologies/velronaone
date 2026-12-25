@@ -12,9 +12,11 @@ import {
   Req,
   UseGuards,
 } from "@nestjs/common";
+import { createHash, randomBytes } from "node:crypto";
 import { AuthedRequest, AuthGuard } from "./auth";
 import { query, transaction } from "./db";
 import { recordStockMovement } from "./stock";
+import { calculateGstInvoice, GstInvoiceTotals, GstLineInput } from "./gst";
 
 const validText = (value: unknown, max = 160): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= max;
@@ -46,9 +48,102 @@ const duplicate = (error: unknown, message: string): never => {
   throw error;
 };
 
+async function calculateInvoiceForWorkspace(
+  client: import("pg").PoolClient,
+  organizationId: string,
+  customerId: string,
+  lines: GstLineInput[],
+  discountMinor: number,
+  currency: string,
+  fallbackRateBps = 0,
+): Promise<GstInvoiceTotals> {
+  const context = await client.query<{
+    company_gstin: string | null;
+    company_state: string | null;
+    customer_gstin: string | null;
+    customer_state: string | null;
+  }>(
+    `SELECT o.gstin AS company_gstin,o.state AS company_state,
+            p.gstin AS customer_gstin,p.state AS customer_state
+     FROM core.organizations o
+     JOIN core.parties p ON p.organization_id=o.id AND p.id=$2 AND p.kind='customer'
+     WHERE o.id=$1`,
+    [organizationId, customerId],
+  );
+  if (!context.rowCount) throw new BadRequestException("Customer not found in this workspace.");
+  const productIds = [...new Set(lines.map((line) => line.productId).filter((id): id is string => Boolean(id)))];
+  const productMap = new Map<string, { hsn_code: string | null; gst_rate_bps: number; is_active: boolean }>();
+  if (productIds.length) {
+    const products = await client.query<{ id: string; hsn_code: string | null; gst_rate_bps: number; is_active: boolean }>(
+      "SELECT id,hsn_code,gst_rate_bps,is_active FROM inventory.products WHERE organization_id=$1 AND id=ANY($2::uuid[])",
+      [organizationId, productIds],
+    );
+    for (const product of products.rows) productMap.set(product.id, product);
+  }
+  const resolved = lines.map((line) => {
+    if (line.productId) {
+      const product = productMap.get(line.productId);
+      if (!product || !product.is_active) throw new BadRequestException("An invoice product is missing, inactive, or belongs to another workspace.");
+      return { ...line, hsnCode: line.hsnCode ?? product.hsn_code, gstRateBps: line.gstRateBps ?? product.gst_rate_bps };
+    }
+    return { ...line, gstRateBps: line.gstRateBps ?? fallbackRateBps };
+  });
+  const party = context.rows[0];
+  return calculateGstInvoice({
+    lines: resolved,
+    discountMinor,
+    companyGstin: party.company_gstin,
+    companyState: party.company_state,
+    customerGstin: party.customer_gstin,
+    customerState: party.customer_state,
+    currency,
+  });
+}
+
+async function insertInvoiceLines(
+  client: import("pg").PoolClient,
+  organizationId: string,
+  invoiceId: string,
+  lines: GstInvoiceTotals["lines"],
+) {
+  for (const line of lines) {
+    await client.query(
+      `INSERT INTO finance.invoice_lines(
+         organization_id,invoice_id,description,quantity,unit_price_minor,product_id,hsn_code,gst_rate_bps,
+         taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,line_total_minor
+       ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      [organizationId, invoiceId, line.description.trim(), line.quantity, line.unitPriceMinor,
+        line.productId || null, line.hsnCode, line.gstRateBps, line.taxableMinor,
+        line.cgstRateBps, line.cgstMinor, line.sgstRateBps, line.sgstMinor,
+        line.igstRateBps, line.igstMinor, line.lineTotalMinor],
+    );
+  }
+}
+
 @Controller()
 @UseGuards(AuthGuard)
 export class FinanceController {
+  @Post("finance/invoices/:id/share-link")
+  async createInvoiceShareLink(@Req() req: AuthedRequest, @Param("id") id: string) {
+    if (!uuid(id)) throw new BadRequestException("Invalid invoice ID");
+    const token = randomBytes(32).toString("base64url");
+    const hash = createHash("sha256").update(token).digest("hex");
+    const updated = await query<{ id: string; number: string }>(
+      `UPDATE finance.invoices SET public_share_token_hash=$3,
+         public_share_expires_at=now()+interval '30 days'
+       WHERE organization_id=$1 AND id=$2 AND status IN ('issued','paid')
+       RETURNING id,number`,
+      [req.principal.organizationId, id, hash],
+    );
+    if (!updated.rowCount) {
+      const found = await query("SELECT 1 FROM finance.invoices WHERE organization_id=$1 AND id=$2", [req.principal.organizationId, id]);
+      if (!found.rowCount) throw new NotFoundException("Invoice not found");
+      throw new ConflictException("Only issued or paid invoices can be shared.");
+    }
+    const origin = (process.env.PUBLIC_APP_URL || process.env.APP_ORIGIN || "https://velronaone.velrona.com").replace(/\/$/, "");
+    return { invoiceNumber: updated.rows[0].number, expiresInDays: 30, url: `${origin}/shared-invoice/${token}` };
+  }
+
   @Post("parties")
   async createParty(
     @Req() req: AuthedRequest,
@@ -66,6 +161,7 @@ export class FinanceController {
       state?: string;
       postalCode?: string;
       countryCode?: string;
+      openingBalanceMinor?: number;
     },
   ) {
     const email = body.email?.trim() || null;
@@ -81,14 +177,15 @@ export class FinanceController {
       (body.whatsappOptIn !== undefined &&
         typeof body.whatsappOptIn !== "boolean") ||
       (gstin !== null && !/^[0-9A-Z]{15}$/.test(gstin)) ||
-      (body.countryCode !== undefined && !/^[A-Z]{2}$/.test(body.countryCode))
+      (body.countryCode !== undefined && !/^[A-Z]{2}$/.test(body.countryCode)) ||
+      (body.openingBalanceMinor !== undefined && !money(body.openingBalanceMinor))
     ) {
       throw new BadRequestException(
         "Enter a valid kind, name, email, E.164 phone number, and WhatsApp consent",
       );
     }
     const result = await query(
-      "INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END,$7,$8,$9,$10,$11,$12,$13) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code",
+      "INSERT INTO core.parties(organization_id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor) VALUES($1,$2,$3,$4,$5,CASE WHEN $6 THEN now() ELSE NULL END,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor",
       [
         req.principal.organizationId,
         body.kind,
@@ -103,6 +200,7 @@ export class FinanceController {
         body.state?.trim() || null,
         body.postalCode?.trim() || null,
         body.countryCode || "IN",
+        body.openingBalanceMinor ?? 0,
       ],
     );
     return result.rows[0];
@@ -112,7 +210,7 @@ export class FinanceController {
   async parties(@Req() req: AuthedRequest) {
     return (
       await query(
-        "SELECT id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code FROM core.parties WHERE organization_id=$1 ORDER BY name",
+        "SELECT id,kind,name,email,phone_e164,whatsapp_opt_in_at,gstin,address_line1,address_line2,city,state,postal_code,country_code,opening_balance_minor FROM core.parties WHERE organization_id=$1 ORDER BY name",
         [req.principal.organizationId],
       )
     ).rows;
@@ -181,6 +279,8 @@ export class FinanceController {
         quantity?: number;
         unitPriceMinor?: number;
         productId?: string | null;
+        hsnCode?: string | null;
+        gstRateBps?: number;
       }[];
     },
   ) {
@@ -208,6 +308,8 @@ export class FinanceController {
           !Number.isSafeInteger(line.quantity) ||
           (line.quantity ?? 0) < 1 ||
           !money(line.unitPriceMinor) ||
+          (line.hsnCode !== undefined && line.hsnCode !== null && !/^[A-Z0-9-]{2,20}$/i.test(line.hsnCode)) ||
+          (line.gstRateBps !== undefined && !taxRate(line.gstRateBps)) ||
           (line.productId !== undefined &&
             line.productId !== null &&
             line.productId !== "" &&
@@ -218,21 +320,7 @@ export class FinanceController {
         "Valid customer, number, currency, due date and lines required",
       );
     }
-    const subtotal = body.lines.reduce(
-      (sum, line) => sum + line.quantity! * line.unitPriceMinor!,
-      0,
-    );
     const discount = body.discountMinor ?? 0;
-    if (
-      !Number.isSafeInteger(subtotal) ||
-      subtotal <= 0 ||
-      discount >= subtotal
-    ) {
-      throw new BadRequestException(
-        "Invoice subtotal must be positive and discount must be lower than the subtotal",
-      );
-    }
-    const taxable = subtotal - discount;
     const cgstRateBps = body.cgstRateBps ?? 0;
     const sgstRateBps = body.sgstRateBps ?? 0;
     const igstRateBps = body.igstRateBps ?? 0;
@@ -240,29 +328,22 @@ export class FinanceController {
       throw new BadRequestException(
         "Use IGST or CGST and SGST, not both tax methods",
       );
-    const cgst = taxAmount(taxable, cgstRateBps);
-    const sgst = taxAmount(taxable, sgstRateBps);
-    const igst = taxAmount(taxable, igstRateBps);
-    const total = taxable + cgst + sgst + igst;
-    if (!Number.isSafeInteger(total) || total <= 0) {
-      throw new BadRequestException(
-        "Invoice total must be positive and within safe integer range",
-      );
-    }
+    const fallbackRateBps = igstRateBps || cgstRateBps + sgstRateBps;
     const org = req.principal.organizationId;
     try {
       return await transaction(async (client) => {
-        const party = await client.query(
-          "SELECT 1 FROM core.parties WHERE organization_id=$1 AND id=$2 AND kind=$3",
-          [org, body.customerId, "customer"],
+        const totals = await calculateInvoiceForWorkspace(
+          client, org, body.customerId!, body.lines!.map((line) => ({
+            description: line.description!, quantity: line.quantity!, unitPriceMinor: line.unitPriceMinor!,
+            productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
+          })), discount, body.currency!, fallbackRateBps,
         );
-        if (!party.rowCount)
-          throw new BadRequestException("Customer not found");
         const created = await client.query<{ id: string }>(
           `
           INSERT INTO finance.invoices(organization_id,customer_id,number,currency,due_at,billing_period,sac_code,reverse_charge,
-            discount_minor,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,total_minor)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+            discount_minor,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,total_minor,
+            place_of_supply_state,supply_type,round_off_minor,total_words)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
           [
             org,
             body.customerId,
@@ -273,47 +354,35 @@ export class FinanceController {
             body.sacCode?.trim().toUpperCase() ?? null,
             body.reverseCharge ?? false,
             discount,
-            taxable,
-            cgstRateBps,
-            cgst,
-            sgstRateBps,
-            sgst,
-            igstRateBps,
-            igst,
-            total,
+            totals.taxableMinor,
+            totals.cgstRateBps,
+            totals.cgstMinor,
+            totals.sgstRateBps,
+            totals.sgstMinor,
+            totals.igstRateBps,
+            totals.igstMinor,
+            totals.totalMinor,
+            totals.placeOfSupplyState,
+            totals.supplyType,
+            totals.roundOffMinor,
+            totals.totalWords,
           ],
         );
-        for (const line of body.lines!) {
-          const productId = line.productId || null;
-          if (productId) {
-            const product = await client.query(
-              "SELECT 1 FROM inventory.products WHERE organization_id=$1 AND id=$2 AND is_active=true",
-              [org, productId],
-            );
-            if (!product.rowCount)
-              throw new BadRequestException("Inventory product not found");
-          }
-          await client.query(
-            "INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor,product_id) VALUES($1,$2,$3,$4,$5,$6)",
-            [
-              org,
-              created.rows[0].id,
-              line.description!.trim(),
-              line.quantity,
-              line.unitPriceMinor,
-              productId,
-            ],
-          );
-        }
+        await insertInvoiceLines(client, org, created.rows[0].id, totals.lines);
+        await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'invoice_created','invoice',$3,$4)",[org,req.principal.userId,created.rows[0].id,JSON.stringify({number:body.number,currency:body.currency,totalMinor:totals.totalMinor})]);
         return {
           id: created.rows[0].id,
-          subtotalMinor: subtotal,
-          discountMinor: discount,
-          taxableMinor: taxable,
-          cgstMinor: cgst,
-          sgstMinor: sgst,
-          igstMinor: igst,
-          totalMinor: total,
+          subtotalMinor: totals.subtotalMinor,
+          discountMinor: totals.discountMinor,
+          taxableMinor: totals.taxableMinor,
+          cgstMinor: totals.cgstMinor,
+          sgstMinor: totals.sgstMinor,
+          igstMinor: totals.igstMinor,
+          roundOffMinor: totals.roundOffMinor,
+          totalMinor: totals.totalMinor,
+          totalWords: totals.totalWords,
+          supplyType: totals.supplyType,
+          placeOfSupplyState: totals.placeOfSupplyState,
           status: "draft",
         };
       });
@@ -333,6 +402,8 @@ export class FinanceController {
         quantity?: number;
         unitPriceMinor?: number;
         productId?: string | null;
+        hsnCode?: string | null;
+        gstRateBps?: number;
       }[];
     },
   ) {
@@ -347,19 +418,20 @@ export class FinanceController {
           !Number.isSafeInteger(line.quantity) ||
           (line.quantity ?? 0) < 1 ||
           !money(line.unitPriceMinor) ||
+          (line.hsnCode !== undefined && line.hsnCode !== null && !/^[A-Z0-9-]{2,20}$/i.test(line.hsnCode)) ||
+          (line.gstRateBps !== undefined && !taxRate(line.gstRateBps)) ||
           (line.productId !== undefined && line.productId !== null && line.productId !== "" && !uuid(line.productId)),
       )
     )
       throw new BadRequestException("Enter valid invoice lines with positive whole quantities and non-negative prices.");
     const lines = body.lines!;
-    const subtotal = lines.reduce((sum, line) => sum + line.quantity! * line.unitPriceMinor!, 0);
-    if (!Number.isSafeInteger(subtotal) || subtotal <= 0)
-      throw new BadRequestException("Invoice subtotal must be positive and within the supported range.");
     const org = req.principal.organizationId;
     return transaction(async (client) => {
       const found = await client.query<{
         id: string;
         number: string;
+        customer_id: string;
+        currency: string;
         status: string;
         discount_minor: string;
         cgst_rate_bps: number;
@@ -367,7 +439,7 @@ export class FinanceController {
         igst_rate_bps: number;
         paid_minor: string;
       }>(
-        "SELECT id,number,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT id,number,customer_id,currency,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
         [org, id],
       );
       const invoice = found.rows[0];
@@ -375,20 +447,20 @@ export class FinanceController {
       if (!["draft", "issued"].includes(invoice.status))
         throw new ConflictException("Only draft or unpaid issued invoices can be edited.");
       const discount = Number(invoice.discount_minor);
-      if (discount >= subtotal)
-        throw new BadRequestException("The existing discount must be lower than the edited line subtotal.");
-      const taxable = subtotal - discount;
-      const cgst = taxAmount(taxable, invoice.cgst_rate_bps);
-      const sgst = taxAmount(taxable, invoice.sgst_rate_bps);
-      const igst = taxAmount(taxable, invoice.igst_rate_bps);
-      const total = taxable + cgst + sgst + igst;
-      if (!Number.isSafeInteger(total) || total < Number(invoice.paid_minor))
+      const totals = await calculateInvoiceForWorkspace(
+        client, org, invoice.customer_id, lines.map((line) => ({
+          description: line.description!, quantity: line.quantity!, unitPriceMinor: line.unitPriceMinor!,
+          productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
+        })), discount, invoice.currency,
+        invoice.igst_rate_bps || invoice.cgst_rate_bps + invoice.sgst_rate_bps,
+      );
+      if (totals.totalMinor < Number(invoice.paid_minor))
         throw new ConflictException("The edited invoice total cannot be lower than payments already recorded.");
       const credits = await client.query<{ amount: string }>(
         "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2",
         [org, id],
       );
-      if (BigInt(total) < BigInt(invoice.paid_minor) + BigInt(credits.rows[0].amount))
+      if (BigInt(totals.totalMinor) < BigInt(invoice.paid_minor) + BigInt(credits.rows[0].amount))
         throw new ConflictException("The edited invoice total cannot be lower than its payments and credit notes.");
 
       const oldLines = await client.query<{ product_id: string | null; quantity: number }>(
@@ -465,17 +537,17 @@ export class FinanceController {
           });
       }
       await client.query("DELETE FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2", [org, id]);
-      for (const line of lines)
-        await client.query(
-          "INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor,product_id) VALUES($1,$2,$3,$4,$5,$6)",
-          [org, id, line.description!.trim(), line.quantity, line.unitPriceMinor, line.productId || null],
-        );
+      await insertInvoiceLines(client, org, id, totals.lines);
       const updated = await client.query(
-        `UPDATE finance.invoices SET taxable_minor=$3,cgst_minor=$4,sgst_minor=$5,igst_minor=$6,total_minor=$7
+        `UPDATE finance.invoices SET taxable_minor=$3,cgst_rate_bps=$4,cgst_minor=$5,sgst_rate_bps=$6,sgst_minor=$7,
+           igst_rate_bps=$8,igst_minor=$9,total_minor=$10,place_of_supply_state=$11,supply_type=$12,round_off_minor=$13,total_words=$14
          WHERE organization_id=$1 AND id=$2 RETURNING id,status,total_minor,taxable_minor,cgst_minor,sgst_minor,igst_minor`,
-        [org, id, taxable, cgst, sgst, igst, total],
+        [org, id, totals.taxableMinor, totals.cgstRateBps, totals.cgstMinor, totals.sgstRateBps,
+          totals.sgstMinor, totals.igstRateBps, totals.igstMinor, totals.totalMinor,
+          totals.placeOfSupplyState, totals.supplyType, totals.roundOffMinor, totals.totalWords],
       );
-      return { ...updated.rows[0], stock_adjusted: invoice.status === "issued" };
+      await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'invoice_edited','invoice',$3,$4)",[org,req.principal.userId,id,JSON.stringify({number:invoice.number,lineCount:totals.lines.length,stockAdjusted:invoice.status==='issued'})]);
+      return { ...updated.rows[0], ...totals, stock_adjusted: invoice.status === "issued" };
     });
   }
 
@@ -488,7 +560,7 @@ export class FinanceController {
              WHEN i.paid_minor>=i.total_minor THEN 'paid' ELSE i.status END AS status,
         i.customer_id,i.currency,i.due_at,i.total_minor,i.paid_minor,COALESCE(c.credited_minor,0) AS credited_minor,
         i.created_at,i.issued_at,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
-        i.discount_minor,i.billing_period,i.sac_code,i.reverse_charge,p.name AS customer
+        i.discount_minor,i.billing_period,i.sac_code,i.reverse_charge,i.place_of_supply_state,i.supply_type,i.round_off_minor,i.total_words,p.name AS customer
       FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id
       WHERE i.organization_id=$1 ORDER BY i.created_at DESC`,
@@ -518,7 +590,7 @@ export class FinanceController {
     if (!invoice) throw new NotFoundException("Invoice not found");
     const lines = (
       await query(
-        "SELECT id,description,quantity,unit_price_minor,product_id FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 ORDER BY id",
+        "SELECT id,description,quantity,unit_price_minor,product_id,hsn_code,gst_rate_bps,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,line_total_minor FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 ORDER BY id",
         [org, id],
       )
     ).rows;
@@ -965,6 +1037,7 @@ export class FinanceController {
         "UPDATE finance.invoices SET status='issued',issued_at=now() WHERE organization_id=$1 AND id=$2 RETURNING id,status,issued_at",
         [org, id],
       );
+      await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'invoice_issued','invoice',$3,$4)",[org,req.principal.userId,id,JSON.stringify({number:invoice.number})]);
       return updated.rows[0];
     });
   }
@@ -972,6 +1045,7 @@ export class FinanceController {
   @Post("finance/invoices/:id/cancel")
   async cancelInvoice(@Req() req: AuthedRequest, @Param("id") id: string) {
     if (!uuid(id)) throw new BadRequestException("Invalid invoice ID");
+    if (!req.principal.canDeleteInvoices) throw new (require("@nestjs/common").ForbiddenException)("You do not have permission to cancel invoices.");
     const org = req.principal.organizationId;
     return transaction(async (client) => {
       const found = await client.query<{ id: string; number: string; status: string; paid_minor: string }>(
@@ -1020,6 +1094,7 @@ export class FinanceController {
         "UPDATE finance.invoices SET status='void' WHERE organization_id=$1 AND id=$2 RETURNING id,status",
         [org, id],
       );
+      await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'invoice_cancelled','invoice',$3,$4)",[org,req.principal.userId,id,JSON.stringify({number:invoice.number})]);
       return { ...cancelled.rows[0], alreadyCancelled: false };
     });
   }
@@ -1076,5 +1151,38 @@ export class FinanceController {
     } catch (error) {
       duplicate(error, "Payment reference already used for this invoice");
     }
+  }
+}
+
+@Controller("public/invoices")
+export class PublicInvoiceController {
+  @Get(":token")
+  async sharedInvoice(@Param("token") token: string) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw new NotFoundException("Shared invoice not found or expired.");
+    const hash = createHash("sha256").update(token).digest("hex");
+    const invoice = (await query(
+      `SELECT i.id,i.number,i.status,i.currency,i.issued_at,i.due_at,i.total_minor,i.paid_minor,
+        i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
+        i.discount_minor,i.supply_type,i.place_of_supply_state,i.round_off_minor,i.total_words,
+        o.name AS organization_name,o.trade_name AS organization_trade_name,o.gstin AS organization_gstin,
+        o.billing_email AS organization_email,o.phone_e164 AS organization_phone,
+        o.address_line1 AS organization_address_line1,o.address_line2 AS organization_address_line2,
+        o.city AS organization_city,o.state AS organization_state,o.postal_code AS organization_postal_code,
+        p.name AS customer_name,p.gstin AS customer_gstin,p.email AS customer_email,
+        p.address_line1 AS customer_address_line1,p.address_line2 AS customer_address_line2,
+        p.city AS customer_city,p.state AS customer_state,p.postal_code AS customer_postal_code
+       FROM finance.invoices i JOIN core.organizations o ON o.id=i.organization_id
+       JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+       WHERE i.public_share_token_hash=$1 AND i.public_share_expires_at>now() AND i.status IN ('issued','paid')`,
+      [hash],
+    )).rows[0];
+    if (!invoice) throw new NotFoundException("Shared invoice not found or expired.");
+    const lines = (await query(
+      `SELECT description,quantity,unit_price_minor,hsn_code,gst_rate_bps,taxable_minor,
+        cgst_minor,sgst_minor,igst_minor,line_total_minor FROM finance.invoice_lines
+       WHERE organization_id=(SELECT organization_id FROM finance.invoices WHERE id=$1) AND invoice_id=$1 ORDER BY id`,
+      [invoice.id],
+    )).rows;
+    return { ...invoice, lines };
   }
 }
