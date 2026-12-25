@@ -1588,19 +1588,40 @@ export default function Home() {
           <img src="/velrona-one-logo.png" alt="Velrona One" />
           <button className="onboarding-link" onClick={signOut}>Sign out</button>
         </header>
-        <section className="onboarding-card onboarding-tool-card">
-          <p className="eyebrow">STEP 2 OF 2 · CHOOSE YOUR TOOL</p>
-          <h1>What would you like to manage?</h1>
-          <p className="onboarding-intro">Choose a workspace to open. You can switch tools later from the sidebar.</p>
+        <section className="onboarding-tool-page">
+          <div className="onboarding-tool-intro">
+            <div>
+              <p className="eyebrow">VELRONA ONE · WORKSPACE SETUP</p>
+              <h1>Choose the tools for your business</h1>
+              <p className="onboarding-intro">Start with a workspace that matches the work you do. You can switch tools later from the sidebar.</p>
+            </div>
+            <div className="onboarding-company-chip">
+              <span className="onboarding-company-avatar">{(organization?.trade_name || organization?.name || "V").slice(0, 1).toUpperCase()}</span>
+              <span><small>BUSINESS PROFILE COMPLETE</small><strong>{organization?.trade_name || organization?.name || "Your business"}</strong></span>
+              <i aria-label="Complete">✓</i>
+            </div>
+          </div>
+          <div className="onboarding-progress" aria-label="Setup progress">
+            <div className="onboarding-progress-done"><span>✓</span><strong>Business setup</strong></div>
+            <i />
+            <div className="onboarding-progress-active"><span>02</span><strong>Choose tools</strong></div>
+            <small>Select a workspace to continue</small>
+          </div>
           <div className="tool-choice-grid">
             <button className="tool-choice" disabled={busy} onClick={() => openModule("billing")}>
-              <span className="tool-choice-icon">₹</span><span className="tool-choice-copy"><strong>Billing &amp; invoicing</strong><small>Create GST-ready invoices, track payments, manage customers and review reports.</small><em>Open billing workspace →</em></span>
+              <span className="tool-choice-top"><span className="tool-choice-icon">₹</span><span className="tool-choice-ready"><i /> READY TO USE</span></span>
+              <span className="tool-choice-copy"><span className="tool-choice-number">01 · FINANCE</span><strong>Billing &amp; invoicing</strong><small>Create GST-ready invoices, keep customer details close, and follow every payment.</small></span>
+              <span className="tool-choice-features"><span>GST invoices &amp; reports</span><span>Customer records</span><span>Payment tracking</span></span>
+              <span className="tool-choice-action">Open billing workspace <b aria-hidden="true">→</b></span>
             </button>
             <button className="tool-choice" disabled={busy} onClick={() => openModule("inventory")}>
-              <span className="tool-choice-icon">▦</span><span className="tool-choice-copy"><strong>Inventory &amp; stock</strong><small>Manage products, stock levels, receipts and stock movements in one place.</small><em>Open inventory workspace →</em></span>
+              <span className="tool-choice-top"><span className="tool-choice-icon tool-choice-inventory-icon">▦</span><span className="tool-choice-ready"><i /> READY TO USE</span></span>
+              <span className="tool-choice-copy"><span className="tool-choice-number">02 · OPERATIONS</span><strong>Inventory &amp; stock</strong><small>Manage your product list, record stock movements, and see what needs replenishing.</small></span>
+              <span className="tool-choice-features"><span>Product catalogue</span><span>Stock in &amp; out</span><span>Low stock visibility</span></span>
+              <span className="tool-choice-action">Open inventory workspace <b aria-hidden="true">→</b></span>
             </button>
           </div>
-          <p className="tool-choice-note">More Velrona One tools will appear here as they become available.</p>
+          <div className="onboarding-roadmap"><span className="onboarding-roadmap-icon">✦</span><div><strong>Your business, in one place</strong><p>More Velrona One tools will appear here as they become available.</p></div><span className="onboarding-roadmap-tag">MORE TO COME</span></div>
           {message && <div className="notice error">{message}</div>}
         </section>
       </main>
