@@ -71,7 +71,10 @@ type OrganizationProfile = {
   state: string | null;
   postal_code: string | null;
   country_code: string;
+  setup_completed_at?: string | null;
+  selected_module?: "billing" | "inventory" | null;
 };
+type OnboardingStep = "checking" | "business" | "tools" | "app";
 type Invoice = {
   id: string;
   customer_id?: string;
@@ -468,6 +471,8 @@ function ProductLanding({
 export default function Home() {
   const [token, setToken] = useState("");
   const [ready, setReady] = useState(false);
+  const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>("checking");
+  const [selectedModule, setSelectedModule] = useState<"billing" | "inventory" | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [inventoryProducts, setInventoryProducts] = useState<InventoryProduct[]>([]);
@@ -598,8 +603,38 @@ export default function Home() {
   }, [api, token]);
 
   useEffect(() => {
-    if (ready && token) refresh().catch((error) => setMessage(error.message));
-  }, [ready, token, refresh]);
+    if (!ready) return;
+    if (!token) {
+      setOnboardingStep("checking");
+      return;
+    }
+    let active = true;
+    api<OrganizationProfile>("/auth/organization")
+      .then((profile) => {
+        if (!active) return;
+        setOrganization(profile);
+        setSelectedModule(profile.selected_module || null);
+        setOnboardingStep(
+          !profile.setup_completed_at
+            ? "business"
+            : profile.selected_module
+              ? "app"
+              : "tools",
+        );
+      })
+      .catch((error) => {
+        if (active) {
+          setMessage(error.message);
+          setOnboardingStep("business");
+        }
+      });
+    return () => { active = false; };
+  }, [ready, token, api]);
+
+  useEffect(() => {
+    if (ready && token && onboardingStep === "app")
+      refresh().catch((error) => setMessage(error.message));
+  }, [ready, token, onboardingStep, refresh]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -617,6 +652,9 @@ export default function Home() {
   function signOut() {
     localStorage.removeItem("velrona_token");
     setToken("");
+    setShowAuth(false);
+    setOnboardingStep("checking");
+    setSelectedModule(null);
     setSelected(null);
     setMessage("");
   }
@@ -654,7 +692,42 @@ export default function Home() {
       );
       localStorage.setItem("velrona_token", result.token);
       setToken(result.token);
+      setOnboardingStep("checking");
       form.reset();
+    });
+  }
+
+  function saveBusinessSetup(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    void run(async () => {
+      const profile = await api<OrganizationProfile>("/auth/organization", "PATCH", {
+        name: field(data, "name"),
+        tradeName: field(data, "tradeName"),
+        gstin: field(data, "gstin"),
+        pan: field(data, "pan"),
+        billingEmail: field(data, "billingEmail"),
+        phoneE164: field(data, "phoneE164"),
+        addressLine1: field(data, "addressLine1"),
+        addressLine2: field(data, "addressLine2"),
+        city: field(data, "city"),
+        state: field(data, "state"),
+        postalCode: field(data, "postalCode"),
+        countryCode: field(data, "countryCode"),
+      });
+      setOrganization(profile);
+      setOnboardingStep("tools");
+      setMessage("");
+    });
+  }
+
+  function openModule(module: "billing" | "inventory") {
+    void run(async () => {
+      await api("/auth/module", "POST", { module });
+      setSelectedModule(module);
+      setTab(module === "inventory" ? "inventory" : "overview");
+      setOnboardingStep("app");
+      setMessage("");
     });
   }
   function createParty(event: FormEvent<HTMLFormElement>) {
@@ -1452,6 +1525,67 @@ export default function Home() {
       </main>
     );
 
+  if (token && onboardingStep === "checking")
+    return <main className="loading">Loading your Velrona One workspace…</main>;
+
+  if (token && onboardingStep === "business")
+    return (
+      <main className="onboarding-page">
+        <header className="onboarding-header">
+          <img src="/velrona-one-logo.png" alt="Velrona One" />
+          <button className="onboarding-link" onClick={signOut}>Sign out</button>
+        </header>
+        <section className="onboarding-card onboarding-business-card">
+          <p className="eyebrow">STEP 1 OF 2 · BUSINESS PROFILE</p>
+          <h1>Set up your business</h1>
+          <p className="onboarding-intro">Add the details Velrona One will use across your workspace and business documents.</p>
+          <form className="onboarding-form" onSubmit={saveBusinessSetup}>
+            <label className="onboarding-full">Legal business name<input name="name" required maxLength={160} defaultValue={organization?.name || ""} /></label>
+            <label className="onboarding-full">Trading name <span className="field-optional">Optional</span><input name="tradeName" maxLength={160} defaultValue={organization?.trade_name || ""} /></label>
+            <label>Billing email<input name="billingEmail" type="email" required defaultValue={organization?.billing_email || ""} /></label>
+            <label>Business phone <span className="field-optional">Optional · include country code</span><input name="phoneE164" type="tel" pattern="\+[1-9][0-9]{7,14}" placeholder="+919876543210" defaultValue={organization?.phone_e164 || ""} /></label>
+            <label className="onboarding-full">Registered address<input name="addressLine1" required maxLength={200} defaultValue={organization?.address_line1 || ""} /></label>
+            <label className="onboarding-full">Address line 2 <span className="field-optional">Optional</span><input name="addressLine2" maxLength={200} defaultValue={organization?.address_line2 || ""} /></label>
+            <label>City<input name="city" required maxLength={100} defaultValue={organization?.city || ""} /></label>
+            <label>State / region<input name="state" required maxLength={100} defaultValue={organization?.state || ""} /></label>
+            <label>Postal code<input name="postalCode" required maxLength={20} defaultValue={organization?.postal_code || ""} /></label>
+            <label>Country<select name="countryCode" defaultValue={organization?.country_code || "IN"}><option value="IN">India</option><option value="US">United States</option><option value="GB">United Kingdom</option><option value="AE">United Arab Emirates</option><option value="SG">Singapore</option><option value="AU">Australia</option></select></label>
+            <label>GSTIN / tax number <span className="field-optional">Optional</span><input name="gstin" maxLength={30} defaultValue={organization?.gstin || ""} /></label>
+            <label>PAN <span className="field-optional">Optional</span><input name="pan" maxLength={10} defaultValue={organization?.pan || ""} /></label>
+            <div className="onboarding-actions onboarding-full">
+              <button className="primary" disabled={busy}>{busy ? "Saving…" : "Save business and continue"}<span>→</span></button>
+            </div>
+          </form>
+          {message && <div className="notice error">{message}</div>}
+        </section>
+      </main>
+    );
+
+  if (token && onboardingStep === "tools")
+    return (
+      <main className="onboarding-page">
+        <header className="onboarding-header">
+          <img src="/velrona-one-logo.png" alt="Velrona One" />
+          <button className="onboarding-link" onClick={signOut}>Sign out</button>
+        </header>
+        <section className="onboarding-card onboarding-tool-card">
+          <p className="eyebrow">STEP 2 OF 2 · CHOOSE YOUR TOOL</p>
+          <h1>What would you like to manage?</h1>
+          <p className="onboarding-intro">Choose a workspace to open. You can switch tools later from the sidebar.</p>
+          <div className="tool-choice-grid">
+            <button className="tool-choice" disabled={busy} onClick={() => openModule("billing")}>
+              <span className="tool-choice-icon">₹</span><span className="tool-choice-copy"><strong>Billing &amp; invoicing</strong><small>Create GST-ready invoices, track payments, manage customers and review reports.</small><em>Open billing workspace →</em></span>
+            </button>
+            <button className="tool-choice" disabled={busy} onClick={() => openModule("inventory")}>
+              <span className="tool-choice-icon">▦</span><span className="tool-choice-copy"><strong>Inventory &amp; stock</strong><small>Manage products, stock levels, receipts and stock movements in one place.</small><em>Open inventory workspace →</em></span>
+            </button>
+          </div>
+          <p className="tool-choice-note">More Velrona One tools will appear here as they become available.</p>
+          {message && <div className="notice error">{message}</div>}
+        </section>
+      </main>
+    );
+
   const outstanding = totalsByCurrency(
     invoices,
     (invoice) =>
@@ -1463,12 +1597,19 @@ export default function Home() {
     Number(invoice.paid_minor),
   );
   const customerCount = parties.filter((p) => p.kind === "customer").length;
+  const enabledModuleTabs = selectedModule === "inventory"
+    ? moduleTabs.filter((item) => item.key === "inventory")
+    : selectedModule === "billing"
+      ? moduleTabs.filter((item) => item.key !== "inventory")
+      : moduleTabs;
   const nav = platformAdmin
-    ? [...moduleTabs, { key: "platform" as const, label: "Platform admin" }]
-    : moduleTabs;
-  const visibleNavGroups = platformAdmin
-    ? [...navGroups, { label: "PLATFORM", items: ["platform" as Tab] }]
-    : navGroups;
+    ? [...enabledModuleTabs, { key: "platform" as const, label: "Platform admin" }]
+    : enabledModuleTabs;
+  const enabledKeys = new Set(enabledModuleTabs.map((item) => item.key));
+  const visibleNavGroups = [
+    ...navGroups.map((group) => ({ ...group, items: group.items.filter((key) => enabledKeys.has(key)) })).filter((group) => group.items.length),
+    ...(platformAdmin ? [{ label: "PLATFORM", items: ["platform" as Tab] }] : []),
+  ];
   const pendingCount = invoices.filter(
     (invoice) => invoice.status === "issued",
   ).length;
@@ -1613,7 +1754,7 @@ export default function Home() {
                 organization?.name ||
                 "Your business"}
             </strong>
-            <small>Billing workspace</small>
+            <small>{selectedModule === "inventory" ? "Inventory workspace" : "Billing workspace"}</small>
           </span>
           <span className="organization-switcher-chevron" aria-hidden="true">
             ⌄
@@ -1651,9 +1792,10 @@ export default function Home() {
         </nav>
         <div className="sidebar-bottom">
           <div className="plan-card">
-            <span className="plan-dot" /> Trial workspace{" "}
-            <small>Billing module is ready</small>
+            <span className="plan-dot" /> Trial workspace
+            <small>{selectedModule === "inventory" ? "Inventory module is ready" : "Billing module is ready"}</small>
           </div>
+          <button className="change-tool" onClick={() => { setMessage(""); setOnboardingStep("tools"); }}>▦ <span>Switch tool</span></button>
           <button className="signout" onClick={signOut}>
             ↪ <span>Sign out</span>
           </button>

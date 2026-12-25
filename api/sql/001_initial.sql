@@ -25,6 +25,9 @@ ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS city text;
 ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS state text;
 ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS postal_code text;
 ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS country_code char(2) NOT NULL DEFAULT 'IN';
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS setup_completed_at timestamptz;
+ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS selected_module text
+  CHECK (selected_module IN ('billing', 'inventory'));
 CREATE TABLE IF NOT EXISTS core.users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email text NOT NULL UNIQUE,

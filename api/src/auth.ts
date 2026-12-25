@@ -8,6 +8,7 @@ import {
   Get,
   Injectable,
   Post,
+  Patch,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -264,10 +265,88 @@ export class AuthController {
   async organization(@Req() req: AuthedRequest) {
     const result = await query(
       `SELECT name,trade_name,gstin,pan,billing_email,phone_e164,
-      address_line1,address_line2,city,state,postal_code,country_code
+      address_line1,address_line2,city,state,postal_code,country_code,
+      setup_completed_at,selected_module
       FROM core.organizations WHERE id=$1`,
       [req.principal.organizationId],
     );
+    return result.rows[0];
+  }
+
+  @Patch("organization")
+  @UseGuards(AuthGuard)
+  async updateOrganization(
+    @Req() req: AuthedRequest,
+    @Body()
+    body: {
+      name?: string;
+      tradeName?: string;
+      gstin?: string;
+      pan?: string;
+      billingEmail?: string;
+      phoneE164?: string;
+      addressLine1?: string;
+      addressLine2?: string;
+      city?: string;
+      state?: string;
+      postalCode?: string;
+      countryCode?: string;
+    },
+  ) {
+    const name = body.name?.trim();
+    const billingEmail = body.billingEmail?.trim().toLowerCase();
+    const countryCode = (body.countryCode || "IN").trim().toUpperCase();
+    const phone = body.phoneE164?.trim() || null;
+    const gstin = body.gstin?.trim().toUpperCase() || null;
+    const pan = body.pan?.trim().toUpperCase() || null;
+    if (
+      !name || name.length > 160 ||
+      (body.tradeName && body.tradeName.trim().length > 160) ||
+      !billingEmail || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(billingEmail) ||
+      (phone && !/^\+[1-9]\d{7,14}$/.test(phone)) ||
+      !body.addressLine1?.trim() || body.addressLine1.trim().length > 200 ||
+      (body.addressLine2 && body.addressLine2.trim().length > 200) ||
+      !body.city?.trim() || body.city.trim().length > 100 ||
+      !body.state?.trim() || body.state.trim().length > 100 ||
+      !body.postalCode?.trim() || body.postalCode.trim().length > 20 ||
+      !/^[A-Z]{2}$/.test(countryCode) ||
+      (gstin && gstin.length > 30) || (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan))
+    ) {
+      throw new BadRequestException("Enter valid business and billing details.");
+    }
+    const result = await query(
+      `UPDATE core.organizations SET
+        name=$2,trade_name=$3,gstin=$4,pan=$5,billing_email=$6,phone_e164=$7,
+        address_line1=$8,address_line2=$9,city=$10,state=$11,postal_code=$12,
+        country_code=$13,setup_completed_at=COALESCE(setup_completed_at,now())
+       WHERE id=$1
+       RETURNING name,trade_name,gstin,pan,billing_email,phone_e164,
+        address_line1,address_line2,city,state,postal_code,country_code,
+        setup_completed_at,selected_module`,
+      [req.principal.organizationId, name, body.tradeName?.trim() || null,
+        gstin, pan, billingEmail, phone, body.addressLine1.trim(),
+        body.addressLine2?.trim() || null, body.city.trim(), body.state.trim(),
+        body.postalCode.trim(), countryCode],
+    );
+    return result.rows[0];
+  }
+
+  @Post("module")
+  @UseGuards(AuthGuard)
+  async selectModule(
+    @Req() req: AuthedRequest,
+    @Body() body: { module?: string },
+  ) {
+    if (body.module !== "billing" && body.module !== "inventory")
+      throw new BadRequestException("Choose an available Velrona One tool.");
+    const result = await query(
+      `UPDATE core.organizations SET selected_module=$2
+       WHERE id=$1 AND setup_completed_at IS NOT NULL
+       RETURNING selected_module`,
+      [req.principal.organizationId, body.module],
+    );
+    if (!result.rowCount)
+      throw new BadRequestException("Complete business setup first.");
     return result.rows[0];
   }
 }
