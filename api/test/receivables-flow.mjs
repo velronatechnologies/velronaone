@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 
 const base=process.env.API_URL||'http://127.0.0.1:3010';
-async function request(path,method='GET',body,token){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined});return{status:response.status,data:await response.json()};}
+async function request(path,method='GET',body,token){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});const raw=await response.text();try{return{status:response.status,data:JSON.parse(raw)};}catch{return{status:response.status,data:{nonJson:raw.slice(0,300)}};}}
 const code=randomUUID().slice(0,8).toUpperCase();
 const owner=await request('/auth/register','POST',{organizationName:`Receivable test ${code}`,email:`receivables-${code}@example.test`,password:'test-password-123456',gstNotRegistered:true,countryCode:'IN',addressLine1:'1 Test Road',city:'Chennai',state:'Tamil Nadu',postalCode:'600001'});
 assert.equal(owner.status,201,JSON.stringify(owner.data));const token=owner.data.token;
