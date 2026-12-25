@@ -379,6 +379,7 @@ function ProductLanding({
           <a href="#billing">Billing &amp; GST</a>
           <a href="#inventory">Inventory &amp; stock</a>
           <a href="#purchasing">Purchases &amp; suppliers</a>
+          <a href="#collections">Collections</a>
           <a href="#workflow">How it works</a>
         </nav>
         <div className="product-header-actions">
@@ -466,7 +467,7 @@ function ProductLanding({
         <div><i>✓</i> GST-ready invoices</div>
         <div><i>✓</i> Purchase-to-stock updates</div>
         <div><i>✓</i> Supplier balances</div>
-        <div><i>✓</i> Customer payments</div>
+        <div><i>✓</i> Customer outstanding &amp; collections</div>
         <div><i>✓</i> GST reports</div>
       </section>
 
@@ -530,12 +531,16 @@ function ProductLanding({
             <p>Review CGST, SGST and IGST across sales and purchases, with HSN and GST rates carried from your shared product records.</p>
             <div className="product-tax-mini"><span>Taxable value <b>₹ 21,000.00</b></span><span>CGST <b>₹ 1,890.00</b></span><span>SGST <b>₹ 1,890.00</b></span><strong>Total <b>₹ 24,780.00</b></strong></div>
           </article>
-          <article className="product-feature-card">
+          <article className="product-feature-card product-feature-collections" id="collections">
             <span className="product-feature-icon">◎</span>
-            <p className="product-eyebrow">CUSTOMERS &amp; COLLECTIONS</p>
-            <h3>Keep customer details and balances close.</h3>
-            <p>Maintain customer contacts and tax details, record payments against invoices, and review pending balances with ageing.</p>
-            <div className="product-customer-mini"><span>MS</span><div><strong>Meera Studio</strong><small>GSTIN on file · Billing contact saved</small></div><b>Active</b></div>
+            <p className="product-eyebrow">CUSTOMER OUTSTANDING &amp; COLLECTIONS</p>
+            <h3>See who owes you, what is due, and what came in today.</h3>
+            <p>Review customer balances and running ledgers, record partial or advance payments, and see invoice ageing from not due through 90+ days. Set credit terms and send polite WhatsApp reminders with a share link.</p>
+            <div className="product-collections-mini">
+              <div className="product-collections-top"><span><small>TOTAL RECEIVABLE</small><strong>₹ 6,42,800</strong></span><b>Collected today <i>₹ 42,000</i></b></div>
+              <div className="product-collections-rows"><span>Not due <b>₹ 2,10,000</b></span><span>0–30 days <b>₹ 1,82,800</b></span><span>31–60 days <b>₹ 1,20,000</b></span><span>90+ days <b>₹ 35,000</b></span></div>
+              <div className="product-collections-foot"><span>INV-024 · Meera Studio</span><b>₹ 24,780 pending</b><em>Reminder ready</em></div>
+            </div>
           </article>
           <article className="product-feature-card">
             <span className="product-feature-icon">↻</span>
@@ -558,17 +563,17 @@ function ProductLanding({
         <div className="product-workflow-heading">
           <p className="product-eyebrow">A SIMPLE WAY TO GET STARTED</p>
           <h2>Choose the tools that fit your work.</h2>
-          <p>Set up your business once, then use Billing, Inventory and Purchase &amp; Supplier Management in the same workspace.</p>
+          <p>Set up once, then use Billing, Inventory, Purchases, Supplier Management and Customer Collections in the same workspace.</p>
         </div>
         <div className="product-steps">
           <article><span>01</span><div><h3>Add your company profile</h3><p>Enter your legal name, GST details and registered business address for your invoice profile.</p></div></article>
           <article><span>02</span><div><h3>Open the tools you need</h3><p>Use Billing &amp; Invoicing, Inventory &amp; Stock, and Purchase &amp; Suppliers without changing workspaces.</p></div></article>
-          <article><span>03</span><div><h3>Keep stock and balances in sync</h3><p>Confirm purchases to receive stock, issue invoices to reduce it, then follow customer collections and supplier payables.</p></div></article>
+          <article><span>03</span><div><h3>Keep stock and balances in sync</h3><p>Confirm purchases to receive stock, issue invoices to reduce it, then follow customer collections, overdue balances and supplier payables.</p></div></article>
         </div>
       </section>
 
       <section className="product-cta">
-        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Bring your daily business work together.</h2><p>Set up once, then manage invoices, inventory, purchases, suppliers and payments in one workspace.</p></div>
+        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Bring your daily business work together.</h2><p>Set up once, then manage invoices, inventory, purchases, suppliers and customer collections in one workspace.</p></div>
         <div className="product-cta-actions"><button className="product-button product-button-light" onClick={onCreateWorkspace}>Create your workspace <span aria-hidden="true">→</span></button><button className="product-cta-signin" onClick={onSignIn}>Already have a workspace? Sign in</button></div>
         <span className="product-cta-orbit product-cta-orbit-one" /><span className="product-cta-orbit product-cta-orbit-two" />
       </section>

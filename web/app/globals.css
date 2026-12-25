@@ -4027,6 +4027,9 @@ tbody tr:hover {
 .product-feature-supplier {
   background: linear-gradient(145deg, #f7fbf9, #fff 72%);
 }
+.product-feature-collections {
+  background: linear-gradient(145deg, #f7faff, #fff 72%);
+}
 .product-invoice-mini,
 .product-tax-mini,
 .product-payment-mini,
@@ -4214,6 +4217,85 @@ tbody tr:hover {
   color: #34896c;
   font-size: 9px;
   margin-left: auto;
+}
+.product-collections-mini {
+  background: #fff;
+  border: 1px solid #e7ebf1;
+  border-radius: 9px;
+  margin-top: 24px;
+  padding: 15px;
+}
+.product-collections-top {
+  align-items: end;
+  border-bottom: 1px solid #edf0f4;
+  display: flex;
+  justify-content: space-between;
+  padding-bottom: 12px;
+}
+.product-collections-top > span {
+  display: grid;
+  gap: 4px;
+}
+.product-collections-top small {
+  color: #7b8798;
+  font-size: 8px;
+  letter-spacing: 0.06em !important;
+}
+.product-collections-top strong {
+  color: #172033;
+  font-size: 19px;
+}
+.product-collections-top > b {
+  color: #748197;
+  font-size: 9px;
+  font-weight: 400;
+}
+.product-collections-top i {
+  color: #34896c;
+  font-style: normal;
+  font-weight: 600;
+}
+.product-collections-rows {
+  display: grid;
+  gap: 8px 16px;
+  grid-template-columns: 1fr 1fr;
+  padding: 12px 0;
+}
+.product-collections-rows span {
+  color: #7b8798;
+  display: flex;
+  font-size: 9px;
+  justify-content: space-between;
+}
+.product-collections-rows b {
+  color: #344156;
+  font-weight: 500;
+}
+.product-collections-foot {
+  align-items: center;
+  background: #f7f9fc;
+  border-radius: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding: 9px;
+}
+.product-collections-foot span,
+.product-collections-foot b {
+  color: #536178;
+  font-size: 9px;
+}
+.product-collections-foot b {
+  color: #172033;
+  margin-left: auto;
+}
+.product-collections-foot em {
+  background: #eaf7f1;
+  border-radius: 9px;
+  color: #318262;
+  font-size: 8px;
+  font-style: normal;
+  padding: 3px 6px;
 }
 .product-payment-mini > div:first-child {
   align-items: baseline;
