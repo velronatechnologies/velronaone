@@ -216,7 +216,7 @@ export class FinanceController {
   async parties(@Req() req: AuthedRequest) {
     return (
       await query(
-        "SELECT p.id,p.kind,p.name,p.email,p.phone_e164,p.whatsapp_opt_in_at,p.gstin,p.address_line1,p.address_line2,p.city,p.state,p.postal_code,p.country_code,p.opening_balance_minor,p.credit_days,p.credit_limit_minor,COALESCE(b.billed,0)::text AS total_billed_minor,COALESCE(b.received,0)::text AS total_received_minor,(COALESCE(b.pending,0)+COALESCE(p.opening_balance_minor,0))::text AS outstanding_minor FROM core.parties p LEFT JOIN LATERAL(SELECT SUM(i.total_minor)::bigint billed,SUM(i.paid_minor)::bigint received,SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE((SELECT SUM(cn.total_minor) FROM finance.credit_notes cn WHERE cn.organization_id=i.organization_id AND cn.invoice_id=i.id),0),0))::bigint pending FROM finance.invoices i WHERE i.organization_id=p.organization_id AND i.customer_id=p.id AND i.status IN('issued','paid')) b ON true WHERE p.organization_id=$1 ORDER BY p.name",
+        "SELECT p.id,p.kind,p.name,p.email,p.phone_e164,p.whatsapp_opt_in_at,p.gstin,p.address_line1,p.address_line2,p.city,p.state,p.postal_code,p.country_code,p.opening_balance_minor,p.credit_days,p.credit_limit_minor,COALESCE(b.billed,0)::text AS total_billed_minor,COALESCE(b.received,0)::text AS total_received_minor,(COALESCE(b.pending,0)+COALESCE(p.opening_balance_minor,0))::text AS outstanding_minor FROM core.parties p LEFT JOIN LATERAL(SELECT SUM(i.total_minor)::bigint billed,SUM(i.paid_minor)::bigint received,SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE((SELECT SUM(cn.total_minor) FROM finance.credit_notes cn WHERE cn.organization_id=i.organization_id AND cn.invoice_id=i.id AND cn.status='issued'),0),0))::bigint pending FROM finance.invoices i WHERE i.organization_id=p.organization_id AND i.customer_id=p.id AND i.status IN('issued','paid')) b ON true WHERE p.organization_id=$1 ORDER BY p.name",
         [req.principal.organizationId],
       )
     ).rows;
@@ -347,7 +347,7 @@ export class FinanceController {
         const credit = await client.query<{balance:string;overdue_90:boolean}>(
           `SELECT (COALESCE(SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE(c.credited,0),0)),0)+$3::bigint)::text balance,
              COALESCE(bool_or(i.due_at<=current_date-90 AND i.total_minor>i.paid_minor+COALESCE(c.credited,0)),false) overdue_90
-           FROM finance.invoices i LEFT JOIN(SELECT invoice_id,SUM(total_minor)credited FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id)c ON c.invoice_id=i.id
+           FROM finance.invoices i LEFT JOIN(SELECT invoice_id,SUM(total_minor)credited FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id)c ON c.invoice_id=i.id
            WHERE i.organization_id=$1 AND i.customer_id=$2 AND i.status IN('issued','paid')`,
           [org, body.customerId, Number((await client.query<{opening:string}>("SELECT opening_balance_minor::text opening FROM core.parties WHERE organization_id=$1 AND id=$2",[org,body.customerId])).rows[0]?.opening || 0)],
         );
@@ -485,7 +485,7 @@ export class FinanceController {
       if (totals.totalMinor < Number(invoice.paid_minor))
         throw new ConflictException("The edited invoice total cannot be lower than payments already recorded.");
       const credits = await client.query<{ amount: string }>(
-        "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2",
+        "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 AND status='issued'",
         [org, id],
       );
       if (BigInt(totals.totalMinor) < BigInt(invoice.paid_minor) + BigInt(credits.rows[0].amount))
@@ -590,7 +590,7 @@ export class FinanceController {
         i.created_at,i.issued_at,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
         i.discount_minor,i.billing_period,i.sac_code,i.reverse_charge,i.place_of_supply_state,i.supply_type,i.round_off_minor,i.total_words,p.name AS customer
       FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
-      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id
+      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id) c ON c.invoice_id=i.id
       WHERE i.organization_id=$1 ORDER BY i.created_at DESC`,
         [req.principal.organizationId],
       )
@@ -610,7 +610,7 @@ export class FinanceController {
       p.address_line1 AS customer_address_line1,p.address_line2 AS customer_address_line2,p.city AS customer_city,p.state AS customer_state,p.postal_code AS customer_postal_code,p.country_code AS customer_country_code,
       p.whatsapp_opt_in_at AS customer_whatsapp_opt_in_at
       FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id
+      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id) c ON c.invoice_id=i.id
       WHERE i.organization_id=$1 AND i.id=$2`,
         [org, id],
       )
@@ -630,7 +630,7 @@ export class FinanceController {
     ).rows;
     const credits = (
       await query(
-        "SELECT id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,issued_at FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 ORDER BY issued_at DESC",
+        "SELECT id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,issued_at FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 AND status='issued' ORDER BY issued_at DESC",
         [org, id],
       )
     ).rows;
@@ -664,8 +664,9 @@ export class FinanceController {
           cgst_rate_bps: number;
           sgst_rate_bps: number;
           igst_rate_bps: number;
+          customer_id: string;
         }>(
-          "SELECT status,total_minor,paid_minor,taxable_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+          "SELECT status,total_minor,paid_minor,taxable_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,customer_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
           [org, id],
         );
         const invoice = found.rows[0];
@@ -675,7 +676,7 @@ export class FinanceController {
             "Issue the invoice before creating a credit note",
           );
         const credited = await client.query<{ amount: string }>(
-          "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2",
+          "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 AND status='issued'",
           [org, id],
         );
         const available =
@@ -701,10 +702,11 @@ export class FinanceController {
         else if (invoice.cgst_rate_bps) cgst += rounding;
         else sgst += rounding;
         const created = await client.query(
-          "INSERT INTO finance.credit_notes(organization_id,invoice_id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,issued_at",
+        "INSERT INTO finance.credit_notes(organization_id,invoice_id,customer_id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,note_type,status,created_by,approved_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'adjustment','issued',$11,$11) RETURNING id,number,reason,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,issued_at",
           [
             org,
             id,
+          invoice.customer_id,
             body.number!.trim(),
             body.reason!.trim(),
             taxable,
@@ -712,6 +714,7 @@ export class FinanceController {
             sgst,
             igst,
             body.amountMinor,
+          req.principal.userId,
           ],
         );
         return created.rows[0];
@@ -728,7 +731,7 @@ export class FinanceController {
         `SELECT c.id,c.number,c.reason,c.total_minor,c.issued_at,i.number AS invoice_number,p.name AS customer,i.currency
        FROM finance.credit_notes c JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
        JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-       WHERE c.organization_id=$1 ORDER BY c.issued_at DESC`,
+       WHERE c.organization_id=$1 AND c.status='issued' ORDER BY c.issued_at DESC`,
         [req.principal.organizationId],
       )
     ).rows;
@@ -758,7 +761,7 @@ export class FinanceController {
         i.sgst_rate_bps,-c.sgst_minor,i.igst_rate_bps,-c.igst_minor,-c.total_minor,0,'credited',i.reverse_charge,i.sac_code
        FROM finance.credit_notes c JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
        JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-       WHERE c.organization_id=$1 AND c.issued_at >= $2::date AND c.issued_at < ($3::date + interval '1 day')
+       WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at >= $2::date AND c.issued_at < ($3::date + interval '1 day')
        ORDER BY invoice_date,number`,
         [req.principal.organizationId, from, to],
       )
@@ -1086,7 +1089,7 @@ export class FinanceController {
       if (invoice.status === "paid" || Number(invoice.paid_minor) > 0)
         throw new ConflictException("An invoice with recorded payments cannot be cancelled. Record a credit note or refund first.");
       const existingCredits = await client.query(
-        "SELECT 1 FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 LIMIT 1",
+        "SELECT 1 FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 AND status='issued' LIMIT 1",
         [org, id],
       );
       if (existingCredits.rowCount)
@@ -1154,7 +1157,7 @@ export class FinanceController {
           paid_minor: string;
           credited_minor: string;
         }>(
-          "SELECT i.status,i.total_minor,i.paid_minor,COALESCE(c.credited_minor,0)::text AS credited_minor FROM finance.invoices i LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 GROUP BY invoice_id) c ON c.invoice_id=i.id WHERE i.organization_id=$1 AND i.id=$2 FOR UPDATE OF i",
+          "SELECT i.status,i.total_minor,i.paid_minor,COALESCE(c.credited_minor,0)::text AS credited_minor FROM finance.invoices i LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id) c ON c.invoice_id=i.id WHERE i.organization_id=$1 AND i.id=$2 FOR UPDATE OF i",
           [org, id],
         );
         const invoice = found.rows[0];

@@ -5,15 +5,16 @@ export type Permission =
   | "billing.view" | "billing.create" | "billing.edit" | "billing.cancel" | "billing.payment" | "billing.outstanding"
   | "inventory.view" | "inventory.product.manage" | "inventory.adjust" | "inventory.cost"
   | "purchase.view" | "purchase.create" | "purchase.edit" | "purchase.cancel" | "purchase.payment" | "purchase.payable"
+  | "returns.sales.create" | "returns.purchase.create" | "returns.approve" | "returns.refund.customer" | "returns.refund.supplier"
   | "reports.sales" | "reports.profit" | "reports.gst" | "reports.export"
   | "settings.users" | "settings.workspace" | "settings.import" | "settings.backup" | "records.delete";
 
-const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete"];
+const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete"];
 const base: Record<string, Permission[]> = {
   owner: all,
   admin: all,
-  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","reports.sales","reports.gst","reports.export"],
-  cashier: ["billing.view","billing.create","billing.payment","inventory.view"],
+  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","reports.sales","reports.gst","reports.export"],
+  cashier: ["billing.view","billing.create","billing.payment","billing.outstanding","inventory.view","returns.sales.create","returns.purchase.create"],
   inventory_staff: ["inventory.view","inventory.product.manage","inventory.adjust"],
   accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","reports.sales","reports.profit","reports.gst","reports.export"],
   viewer: ["billing.view","billing.outstanding","inventory.view","purchase.view","purchase.payable","reports.sales"],
@@ -35,6 +36,14 @@ export function permissionFor(method: string, rawPath: string): Permission | nul
   if (path === "/workspace/audit") return "settings.users";
   if (path.startsWith("/imports/")) return "settings.import";
   if (path.startsWith("/exports/")) return "reports.export";
+  if (path === "/returns/sales") return method === "GET" ? "billing.view" : "returns.sales.create";
+  if (path === "/returns/purchases") return method === "GET" ? "purchase.view" : "returns.purchase.create";
+  if (path === "/returns/report") return "reports.sales";
+  if (path === "/returns/settings") return method === "PATCH" ? "settings.workspace" : "billing.view";
+  if (/^\/returns\/sales\/[^/]+\/refund$/.test(path)) return "returns.refund.customer";
+  if (/^\/returns\/purchases\/[^/]+\/refund$/.test(path)) return "returns.refund.supplier";
+  if (/^\/returns\/(sales|purchases)\/[^/]+\/(approve|cancel)$/.test(path)) return "returns.approve";
+  if (/^\/returns\/(sales|purchases)\/[^/]+$/.test(path)) return method === "GET" ? (path.includes("/sales/") ? "billing.view" : "purchase.view") : "returns.approve";
   if (path === "/reports/owner-dashboard" || path === "/reports/sales-register") return "reports.sales";
   if (path === "/reports/purchase-register") return "purchase.view";
   if (path === "/reports/stock") return "inventory.view";
