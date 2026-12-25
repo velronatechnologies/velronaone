@@ -113,7 +113,7 @@ export class ReceivablesController {
     const payable=(await query<{currency:string;amount:string}>(
       `SELECT x.currency,SUM(x.amount)::text AS amount FROM (
         SELECT 'INR'::text AS currency,COALESCE(SUM(opening_balance_minor),0) AS amount FROM core.parties WHERE organization_id=$1 AND kind='vendor'
-        UNION ALL SELECT p.currency,SUM(p.total_minor) FROM finance.purchases p WHERE p.organization_id=$1 AND p.status='posted' GROUP BY p.currency
+        UNION ALL SELECT p.currency,SUM(p.total_minor) FROM finance.purchases p WHERE p.organization_id=$1 AND p.status IN ('posted','confirmed') GROUP BY p.currency
         UNION ALL SELECT 'INR'::text,-COALESCE(SUM(sp.amount_minor),0) FROM finance.supplier_payments sp WHERE sp.organization_id=$1
       ) x GROUP BY x.currency`,[org])).rows;
     const collection=(await query<{currency:string;amount:string}>(

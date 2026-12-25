@@ -2,6 +2,7 @@ export type GstLineInput = {
   description: string;
   quantity: number;
   unitPriceMinor: number;
+  lineDiscountMinor?: number;
   productId?: string | null;
   hsnCode?: string | null;
   gstRateBps?: number | null;
@@ -113,14 +114,22 @@ export function calculateGstInvoice(input: {
       ? "intra_state"
       : "inter_state";
   const subtotalMinor = input.lines.reduce((sum, line) => sum + line.quantity * line.unitPriceMinor, 0);
-  if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor <= 0 || input.discountMinor < 0 || input.discountMinor >= subtotalMinor)
+  const bases = input.lines.map((line) => line.quantity * line.unitPriceMinor);
+  const lineDiscounts = input.lines.map((line, index) => line.lineDiscountMinor ?? 0);
+  const lineDiscountTotal = lineDiscounts.reduce((sum, value) => sum + value, 0);
+  const availableAfterLineDiscount = subtotalMinor - lineDiscountTotal;
+  if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor <= 0 ||
+      lineDiscounts.some((value, index) => !Number.isSafeInteger(value) || value < 0 || value > bases[index]) ||
+      !Number.isSafeInteger(input.discountMinor) || input.discountMinor < 0 || input.discountMinor >= availableAfterLineDiscount)
     throw new Error("Invoice subtotal must be positive and discount must be lower than the subtotal.");
 
-  const bases = input.lines.map((line) => line.quantity * line.unitPriceMinor);
-  const allocatedDiscount = bases.map((base) => Math.floor(input.discountMinor * base / subtotalMinor));
+  const discountedBases = bases.map((base, index) => base - lineDiscounts[index]);
+  const allocatedDiscount = discountedBases.map((base) => availableAfterLineDiscount
+    ? Math.floor(input.discountMinor * base / availableAfterLineDiscount)
+    : 0);
   let discountRemainder = input.discountMinor - allocatedDiscount.reduce((sum, value) => sum + value, 0);
   for (let index = 0; discountRemainder > 0; index = (index + 1) % bases.length) {
-    if (bases[index] > allocatedDiscount[index]) {
+    if (discountedBases[index] > allocatedDiscount[index]) {
       allocatedDiscount[index]++;
       discountRemainder--;
     }
@@ -128,7 +137,7 @@ export function calculateGstInvoice(input: {
 
   const lines: GstLineResult[] = input.lines.map((line, index) => {
     const rate = line.gstRateBps ?? input.fallbackRateBps ?? 0;
-    const taxableMinor = bases[index] - allocatedDiscount[index];
+    const taxableMinor = discountedBases[index] - allocatedDiscount[index];
     const cgstRateBps = supplyType === "intra_state" ? Math.floor(rate / 2) : 0;
     const sgstRateBps = supplyType === "intra_state" ? rate - cgstRateBps : 0;
     const igstRateBps = supplyType === "inter_state" ? rate : 0;
@@ -137,6 +146,7 @@ export function calculateGstInvoice(input: {
     const igstMinor = roundedTax(taxableMinor, igstRateBps);
     return {
       ...line,
+      lineDiscountMinor: lineDiscounts[index],
       hsnCode: line.hsnCode?.trim() || null,
       gstRateBps: rate,
       taxableMinor,
@@ -166,7 +176,7 @@ export function calculateGstInvoice(input: {
     supplyType,
     placeOfSupplyState: input.customerState?.trim() || null,
     subtotalMinor,
-    discountMinor: input.discountMinor,
+    discountMinor: input.discountMinor + lineDiscountTotal,
     taxableMinor,
     cgstRateBps: unique("cgstRateBps"),
     cgstMinor,
