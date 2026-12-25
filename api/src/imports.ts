@@ -98,7 +98,8 @@ export class ImportsController {
   @Post(":type/preview")
   async preview(@Req() req:AuthedRequest,@Body() body:{rows?:RecordRow[];duplicateMode?:string},@Param("type") typeValue:string){
     const type=this.requireType(typeValue);const rows=this.requireRows(body.rows);const mode=this.requireMode(body.duplicateMode);
-    const validation=await validateRows(query as unknown as SqlExecutor,req.principal.organizationId,type,rows,mode,req.principal.canViewCost);
+    const database:SqlExecutor={query:(sql,values=[])=>query(sql,values) as Promise<{rows:RecordRow[];rowCount:number|null}>};
+    const validation=await validateRows(database,req.principal.organizationId,type,rows,mode,req.principal.canViewCost);
     return{total:rows.length,validCount:validation.filter(x=>x.status==="insert"||x.status==="update").length,skippedCount:validation.filter(x=>x.status==="skip").length,errorCount:validation.filter(x=>x.status==="error").length,rows:validation.map(x=>({row:x.rowNumber,status:x.status,message:x.message}))};
   }
 
