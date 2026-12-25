@@ -305,7 +305,7 @@ export class AuthController {
 
   @Post("accept-invite")
   async acceptInvite(@Req() req: Request, @Body() body: { token?: string; email?: string; phoneE164?: string; password?: string }) {
-    rateLimit(`invite-accept:${req.ip}`, 10, 15 * 60 * 1000);
+    rateLimit(`invite-accept:${req.ip}`, 30, 15 * 60 * 1000);
     if (!body.token || body.token.length < 32 || !body.email?.trim() || !body.password || body.password.length < 12 || (body.phoneE164 && !/^\+[1-9]\d{7,14}$/.test(body.phoneE164))) throw new BadRequestException("Enter the invitation link, a valid email, and a password with at least 12 characters.");
     const email=body.email.trim().toLowerCase();
     const newPasswordHash=await hashPassword(body.password);
