@@ -6,6 +6,7 @@ import {
   Get,
   NotFoundException,
   Param,
+  Patch,
   Post,
   Query as QueryParam,
   Req,
@@ -13,6 +14,7 @@ import {
 } from "@nestjs/common";
 import { AuthedRequest, AuthGuard } from "./auth";
 import { query, transaction } from "./db";
+import { recordStockMovement } from "./stock";
 
 const validText = (value: unknown, max = 160): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= max;
@@ -320,6 +322,163 @@ export class FinanceController {
     }
   }
 
+  @Patch("finance/invoices/:id")
+  async updateInvoice(
+    @Req() req: AuthedRequest,
+    @Param("id") id: string,
+    @Body()
+    body: {
+      lines?: {
+        description?: string;
+        quantity?: number;
+        unitPriceMinor?: number;
+        productId?: string | null;
+      }[];
+    },
+  ) {
+    if (
+      !uuid(id) ||
+      !Array.isArray(body.lines) ||
+      body.lines.length === 0 ||
+      body.lines.length > 100 ||
+      body.lines.some(
+        (line) =>
+          !validText(line.description, 500) ||
+          !Number.isSafeInteger(line.quantity) ||
+          (line.quantity ?? 0) < 1 ||
+          !money(line.unitPriceMinor) ||
+          (line.productId !== undefined && line.productId !== null && line.productId !== "" && !uuid(line.productId)),
+      )
+    )
+      throw new BadRequestException("Enter valid invoice lines with positive whole quantities and non-negative prices.");
+    const lines = body.lines!;
+    const subtotal = lines.reduce((sum, line) => sum + line.quantity! * line.unitPriceMinor!, 0);
+    if (!Number.isSafeInteger(subtotal) || subtotal <= 0)
+      throw new BadRequestException("Invoice subtotal must be positive and within the supported range.");
+    const org = req.principal.organizationId;
+    return transaction(async (client) => {
+      const found = await client.query<{
+        id: string;
+        number: string;
+        status: string;
+        discount_minor: string;
+        cgst_rate_bps: number;
+        sgst_rate_bps: number;
+        igst_rate_bps: number;
+        paid_minor: string;
+      }>(
+        "SELECT id,number,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+        [org, id],
+      );
+      const invoice = found.rows[0];
+      if (!invoice) throw new NotFoundException("Invoice not found");
+      if (!["draft", "issued"].includes(invoice.status))
+        throw new ConflictException("Only draft or unpaid issued invoices can be edited.");
+      const discount = Number(invoice.discount_minor);
+      if (discount >= subtotal)
+        throw new BadRequestException("The existing discount must be lower than the edited line subtotal.");
+      const taxable = subtotal - discount;
+      const cgst = taxAmount(taxable, invoice.cgst_rate_bps);
+      const sgst = taxAmount(taxable, invoice.sgst_rate_bps);
+      const igst = taxAmount(taxable, invoice.igst_rate_bps);
+      const total = taxable + cgst + sgst + igst;
+      if (!Number.isSafeInteger(total) || total < Number(invoice.paid_minor))
+        throw new ConflictException("The edited invoice total cannot be lower than payments already recorded.");
+      const credits = await client.query<{ amount: string }>(
+        "SELECT COALESCE(SUM(total_minor),0)::text AS amount FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2",
+        [org, id],
+      );
+      if (BigInt(total) < BigInt(invoice.paid_minor) + BigInt(credits.rows[0].amount))
+        throw new ConflictException("The edited invoice total cannot be lower than its payments and credit notes.");
+
+      const oldLines = await client.query<{ product_id: string | null; quantity: number }>(
+        "SELECT product_id,quantity FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 ORDER BY id",
+        [org, id],
+      );
+      const oldQuantities = new Map<string, number>();
+      for (const line of oldLines.rows)
+        if (line.product_id) oldQuantities.set(line.product_id, (oldQuantities.get(line.product_id) || 0) + line.quantity);
+      const newQuantities = new Map<string, number>();
+      for (const line of lines)
+        if (line.productId) newQuantities.set(line.productId, (newQuantities.get(line.productId) || 0) + line.quantity!);
+
+      if (invoice.status === "draft" && newQuantities.size) {
+        const activeProducts = await client.query<{ id: string }>(
+          "SELECT id FROM inventory.products WHERE organization_id=$1 AND id=ANY($2::uuid[]) AND is_active=true",
+          [org, [...newQuantities.keys()]],
+        );
+        if (activeProducts.rowCount !== newQuantities.size)
+          throw new ConflictException("An edited product is missing, inactive, or belongs to another workspace.");
+      }
+
+      if (invoice.status === "issued") {
+        const productIds = [...new Set([...oldQuantities.keys(), ...newQuantities.keys()])].sort();
+        const products = await client.query<{ id: string; name: string; is_active: boolean }>(
+          "SELECT id,name,is_active FROM inventory.products WHERE organization_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+          [org, productIds],
+        );
+        const productById = new Map(products.rows.map((product) => [product.id, product]));
+        for (const productId of newQuantities.keys()) {
+          const product = productById.get(productId);
+          if (!product || !product.is_active)
+            throw new ConflictException("An edited invoice product is missing or inactive.");
+        }
+        const settings = await client.query<{ allow_negative_stock: boolean }>(
+          "SELECT allow_negative_stock FROM core.organizations WHERE id=$1",
+          [org],
+        );
+        const allowNegative = settings.rows[0]?.allow_negative_stock ?? false;
+        for (const productId of productIds) {
+          const product = productById.get(productId);
+          if (!product) throw new ConflictException("An invoice product was not found in this workspace.");
+          const oldQuantity = oldQuantities.get(productId) || 0;
+          const newQuantity = newQuantities.get(productId) || 0;
+          const balance = await client.query<{ stock: number }>(
+            "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
+            [org, productId],
+          );
+          const projected = balance.rows[0].stock + oldQuantity - newQuantity;
+          if (!allowNegative && projected < 0)
+            throw new ConflictException(`Not enough stock for ${product.name}. Available after reversing this invoice: ${balance.rows[0].stock + oldQuantity}; required: ${newQuantity}.`);
+        }
+        for (const [productId, quantity] of oldQuantities)
+          await recordStockMovement(client, {
+            organizationId: org,
+            productId,
+            quantityDelta: quantity,
+            movementType: "invoice_edit_adjustment",
+            reason: `Invoice ${invoice.number} edit: reverse previous quantity`,
+            userId: req.principal.userId,
+            referenceType: "invoice_edit",
+            referenceId: id,
+          });
+        for (const [productId, quantity] of newQuantities)
+          await recordStockMovement(client, {
+            organizationId: org,
+            productId,
+            quantityDelta: -quantity,
+            movementType: "invoice_edit_adjustment",
+            reason: `Invoice ${invoice.number} edit: apply updated quantity`,
+            userId: req.principal.userId,
+            referenceType: "invoice_edit",
+            referenceId: id,
+          });
+      }
+      await client.query("DELETE FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2", [org, id]);
+      for (const line of lines)
+        await client.query(
+          "INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor,product_id) VALUES($1,$2,$3,$4,$5,$6)",
+          [org, id, line.description!.trim(), line.quantity, line.unitPriceMinor, line.productId || null],
+        );
+      const updated = await client.query(
+        `UPDATE finance.invoices SET taxable_minor=$3,cgst_minor=$4,sgst_minor=$5,igst_minor=$6,total_minor=$7
+         WHERE organization_id=$1 AND id=$2 RETURNING id,status,total_minor,taxable_minor,cgst_minor,sgst_minor,igst_minor`,
+        [org, id, taxable, cgst, sgst, igst, total],
+      );
+      return { ...updated.rows[0], stock_adjusted: invoice.status === "issued" };
+    });
+  }
+
   @Get("finance/invoices")
   async invoices(@Req() req: AuthedRequest) {
     return (
@@ -493,7 +652,7 @@ export class FinanceController {
         i.currency,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
         i.total_minor,i.paid_minor,i.status,i.reverse_charge,i.sac_code
        FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-       WHERE i.organization_id=$1 AND i.status<>'draft' AND i.issued_at >= $2::date AND i.issued_at < ($3::date + interval '1 day')
+      WHERE i.organization_id=$1 AND i.status NOT IN ('draft','void') AND i.issued_at >= $2::date AND i.issued_at < ($3::date + interval '1 day')
        UNION ALL
        SELECT 'credit_note',c.number,p.name,p.gstin,c.issued_at::date,i.due_at,i.currency,-c.taxable_minor,i.cgst_rate_bps,-c.cgst_minor,
         i.sgst_rate_bps,-c.sgst_minor,i.igst_rate_bps,-c.igst_minor,-c.total_minor,0,'credited',i.reverse_charge,i.sac_code
@@ -742,47 +901,126 @@ export class FinanceController {
         throw new ConflictException("Invoice is missing or is not a draft");
       const linkedProducts = await client.query<{
         product_id: string;
+        sku: string;
+        name: string;
         quantity: number;
       }>(
-        `SELECT product_id,SUM(quantity)::integer AS quantity
-         FROM finance.invoice_lines
-         WHERE organization_id=$1 AND invoice_id=$2 AND product_id IS NOT NULL
-         GROUP BY product_id
-         ORDER BY product_id`,
+        `SELECT l.product_id,p.sku,p.name,SUM(l.quantity)::integer AS quantity
+         FROM finance.invoice_lines l
+         JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id
+         WHERE l.organization_id=$1 AND l.invoice_id=$2 AND l.product_id IS NOT NULL
+         GROUP BY l.product_id,p.sku,p.name
+         ORDER BY l.product_id`,
         [org, id],
       );
+      const setting = await client.query<{ allow_negative_stock: boolean }>(
+        "SELECT allow_negative_stock FROM core.organizations WHERE id=$1",
+        [org],
+      );
+      const allowNegative = setting.rows[0]?.allow_negative_stock ?? false;
+      const productIds = linkedProducts.rows.map((line) => line.product_id);
+      const locked = productIds.length
+        ? await client.query<{ id: string; is_active: boolean }>(
+            "SELECT id,is_active FROM inventory.products WHERE organization_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+            [org, productIds],
+          )
+        : { rows: [], rowCount: 0 };
+      const productMap = new Map(locked.rows.map((product) => [product.id, product]));
       for (const line of linkedProducts.rows) {
-        const product = await client.query<{ id: string }>(
-          "SELECT id FROM inventory.products WHERE organization_id=$1 AND id=$2 AND is_active=true FOR UPDATE",
-          [org, line.product_id],
-        );
-        if (!product.rowCount)
-          throw new ConflictException("An invoice product is no longer active");
+        const product = productMap.get(line.product_id);
+        if (!product || !product.is_active)
+          throw new ConflictException(`Product ${line.sku} is missing or inactive.`);
         const balance = await client.query<{ stock: number }>(
           "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
           [org, line.product_id],
         );
-        if (balance.rows[0].stock < line.quantity)
+        if (!allowNegative && balance.rows[0].stock < line.quantity)
           throw new ConflictException(
-            `Not enough stock for an invoice product. Available: ${balance.rows[0].stock}; required: ${line.quantity}`,
+            `Not enough stock for ${line.name} (${line.sku}). Available: ${balance.rows[0].stock}; required: ${line.quantity}. Add stock or enable “Allow negative stock” in workspace settings.`,
           );
-        await client.query(
-          `INSERT INTO inventory.stock_movements(organization_id,product_id,movement_type,quantity_delta,reason,invoice_id)
-           VALUES($1,$2,'sale',$3,$4,$5)`,
-          [
-            org,
-            line.product_id,
-            -line.quantity,
-            `Invoice ${invoice.number} issued`,
-            id,
-          ],
-        );
       }
+      for (const line of linkedProducts.rows)
+        await recordStockMovement(client, {
+          organizationId: org,
+          productId: line.product_id,
+          quantityDelta: -line.quantity,
+          movementType: "sale",
+          reason: `Invoice ${invoice.number} issued`,
+          userId: req.principal.userId,
+          referenceType: "invoice",
+          referenceId: id,
+        });
+      if (productIds.length)
+        await client.query(
+          "UPDATE inventory.products SET is_sample=false WHERE organization_id=$1 AND id=ANY($2::uuid[])",
+          [org, productIds],
+        );
+      await client.query(
+        `UPDATE core.organizations SET sample_data_loaded_at=CASE
+           WHEN EXISTS(SELECT 1 FROM inventory.products WHERE organization_id=$1 AND is_sample=true)
+           THEN sample_data_loaded_at ELSE NULL END WHERE id=$1`,
+        [org],
+      );
       const updated = await client.query(
         "UPDATE finance.invoices SET status='issued',issued_at=now() WHERE organization_id=$1 AND id=$2 RETURNING id,status,issued_at",
         [org, id],
       );
       return updated.rows[0];
+    });
+  }
+
+  @Post("finance/invoices/:id/cancel")
+  async cancelInvoice(@Req() req: AuthedRequest, @Param("id") id: string) {
+    if (!uuid(id)) throw new BadRequestException("Invalid invoice ID");
+    const org = req.principal.organizationId;
+    return transaction(async (client) => {
+      const found = await client.query<{ id: string; number: string; status: string; paid_minor: string }>(
+        "SELECT id,number,status,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+        [org, id],
+      );
+      const invoice = found.rows[0];
+      if (!invoice) throw new NotFoundException("Invoice not found");
+      if (invoice.status === "void") return { id, status: "void", alreadyCancelled: true };
+      if (invoice.status === "paid" || Number(invoice.paid_minor) > 0)
+        throw new ConflictException("An invoice with recorded payments cannot be cancelled. Record a credit note or refund first.");
+      const existingCredits = await client.query(
+        "SELECT 1 FROM finance.credit_notes WHERE organization_id=$1 AND invoice_id=$2 LIMIT 1",
+        [org, id],
+      );
+      if (existingCredits.rowCount)
+        throw new ConflictException("An invoice with credit notes cannot be cancelled. Review those adjustments first.");
+      if (!["draft", "issued"].includes(invoice.status))
+        throw new ConflictException("This invoice cannot be cancelled in its current state.");
+      if (invoice.status === "issued") {
+        const linkedProducts = await client.query<{ product_id: string; quantity: number }>(
+          `SELECT product_id,SUM(quantity)::integer AS quantity FROM finance.invoice_lines
+           WHERE organization_id=$1 AND invoice_id=$2 AND product_id IS NOT NULL
+           GROUP BY product_id ORDER BY product_id`,
+          [org, id],
+        );
+        const productIds = linkedProducts.rows.map((line) => line.product_id);
+        if (productIds.length)
+          await client.query(
+            "SELECT id FROM inventory.products WHERE organization_id=$1 AND id=ANY($2::uuid[]) ORDER BY id FOR UPDATE",
+            [org, productIds],
+          );
+        for (const line of linkedProducts.rows)
+          await recordStockMovement(client, {
+            organizationId: org,
+            productId: line.product_id,
+            quantityDelta: line.quantity,
+            movementType: "invoice_cancel_reversal",
+            reason: `Invoice ${invoice.number} cancelled: return stock`,
+            userId: req.principal.userId,
+            referenceType: "invoice",
+            referenceId: id,
+          });
+      }
+      const cancelled = await client.query(
+        "UPDATE finance.invoices SET status='void' WHERE organization_id=$1 AND id=$2 RETURNING id,status",
+        [org, id],
+      );
+      return { ...cancelled.rows[0], alreadyCancelled: false };
     });
   }
 

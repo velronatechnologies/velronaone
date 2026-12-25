@@ -40,11 +40,16 @@ type InventoryProduct = {
   id: string;
   sku: string;
   name: string;
+  category: string | null;
+  hsn_code: string | null;
+  gst_rate_bps: number;
   unit: string;
   sale_price_minor: string;
   cost_price_minor: string;
   reorder_level: number;
+  opening_stock: number;
   is_active: boolean;
+  is_sample: boolean;
   stock_on_hand: number;
 };
 type InventoryMovement = {
@@ -52,11 +57,21 @@ type InventoryMovement = {
   product_id: string;
   product_name: string;
   sku: string;
-  movement_type: "opening" | "received" | "removed" | "sale";
+  movement_type: string;
   quantity_delta: number;
+  stock_before: number;
+  stock_after: number;
   reason: string;
+  reference_type: string | null;
+  reference_id: string | null;
+  created_by: string | null;
+  created_by_email: string | null;
   invoice_id: string | null;
   created_at: string;
+};
+type InventorySettings = {
+  allow_negative_stock: boolean;
+  sample_data_loaded_at: string | null;
 };
 type OrganizationProfile = {
   name: string;
@@ -80,7 +95,7 @@ type Invoice = {
   customer_id?: string;
   number: string;
   customer: string;
-  status: "draft" | "issued" | "paid" | "credited";
+  status: "draft" | "issued" | "paid" | "credited" | "void";
   currency: string;
   total_minor: string;
   paid_minor: string;
@@ -112,7 +127,7 @@ type Detail = Invoice & {
   customer_state: string | null;
   customer_postal_code: string | null;
   customer_country_code: string | null;
-  lines: { description: string; quantity: number; unit_price_minor: string }[];
+  lines: { description: string; quantity: number; unit_price_minor: string; product_id: string | null }[];
   payments: {
     id: string;
     amount_minor: string;
@@ -504,6 +519,13 @@ export default function Home() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [inventoryProducts, setInventoryProducts] = useState<InventoryProduct[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
+  const [inventorySettings, setInventorySettings] = useState<InventorySettings>({ allow_negative_stock: false, sample_data_loaded_at: null });
+  const [showProductForm, setShowProductForm] = useState(false);
+  const [productEditing, setProductEditing] = useState<InventoryProduct | null>(null);
+  const [productQuery, setProductQuery] = useState("");
+  const [inventoryCategoryFilter, setInventoryCategoryFilter] = useState("");
+  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [invoiceEditMode, setInvoiceEditMode] = useState(false);
   const [organization, setOrganization] = useState<OrganizationProfile | null>(
     null,
   );
@@ -598,6 +620,7 @@ export default function Home() {
       nextRecurring,
       nextInventoryProducts,
       nextInventoryMovements,
+      nextInventorySettings,
       principal,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
@@ -609,6 +632,7 @@ export default function Home() {
       api<RecurringInvoice[]>("/finance/recurring"),
       api<InventoryProduct[]>("/inventory/products"),
       api<InventoryMovement[]>("/inventory/movements"),
+      api<InventorySettings>("/inventory/settings"),
       api<{ platformAdmin: boolean }>("/auth/me"),
     ]);
     const nextPlatformOrganizations = principal.platformAdmin
@@ -633,6 +657,7 @@ export default function Home() {
     setRecurringInvoices(nextRecurring);
     setInventoryProducts(nextInventoryProducts);
     setInventoryMovements(nextInventoryMovements);
+    setInventorySettings(nextInventorySettings);
     setWhatsAppMissing(whatsAppStatus.missing);
     setWhatsAppConnection(whatsAppStatus);
   }, [api, token]);
@@ -843,25 +868,36 @@ export default function Home() {
       };
       const reorderLevel = Number(field(data, "reorderLevel") || "0");
       const openingStock = Number(field(data, "openingStock") || "0");
+      const gstPercent = Number(field(data, "gstPercent") || "0");
       if (
         !Number.isSafeInteger(reorderLevel) ||
         reorderLevel < 0 ||
-        !Number.isSafeInteger(openingStock) ||
-        openingStock < 0
+        (!productEditing && (!Number.isSafeInteger(openingStock) || openingStock < 0)) ||
+        !Number.isFinite(gstPercent) || gstPercent < 0 || gstPercent > 100 ||
+        Math.abs(Math.round(gstPercent * 100) - gstPercent * 100) > 1e-7
       )
-        throw new Error("Reorder point and opening stock must be whole numbers.");
-      await api<InventoryProduct>("/inventory/products", "POST", {
+        throw new Error("Reorder point and opening stock must be whole numbers. GST must be between 0 and 100 with up to two decimals.");
+      const productPayload = {
         sku: field(data, "sku").toUpperCase(),
         name: field(data, "productName"),
+        category: field(data, "category") || null,
+        hsnCode: field(data, "hsnCode").toUpperCase() || null,
+        gstRateBps: Math.round(gstPercent * 100),
         unit: field(data, "unit") || "pcs",
         salePriceMinor: priceMinor("salePrice", "Selling price"),
         costPriceMinor: priceMinor("costPrice", "Cost price"),
         reorderLevel,
-        openingStock,
-      });
+        ...(productEditing ? { isActive: data.get("isActive") === "on" } : { openingStock }),
+      };
+      if (productEditing)
+        await api<InventoryProduct>(`/inventory/products/${productEditing.id}`, "PATCH", productPayload);
+      else
+        await api<InventoryProduct>("/inventory/products", "POST", productPayload);
       await refresh();
       form.reset();
-      setMessage("Product added.");
+      setShowProductForm(false);
+      setMessage(productEditing ? "Product updated and shared with Billing." : "Product added and shared with Billing.");
+      setProductEditing(null);
     });
   }
   function recordInventoryMovement(event: FormEvent<HTMLFormElement>) {
@@ -875,12 +911,35 @@ export default function Home() {
         throw new Error("Choose a product and enter a positive whole quantity.");
       await api(`/inventory/products/${productId}/movements`, "POST", {
         direction: field(data, "direction"),
+        movementType: field(data, "movementType"),
         quantity,
         reason: field(data, "reason"),
       });
       await refresh();
       form.reset();
       setMessage("Stock movement recorded.");
+    });
+  }
+  function setAllowNegativeStock(allowNegativeStock: boolean) {
+    void run(async () => {
+      const result = await api<InventorySettings>("/inventory/settings", "PATCH", { allowNegativeStock });
+      setInventorySettings(result);
+      setMessage(allowNegativeStock ? "Negative stock is allowed for this workspace." : "Negative stock is blocked for this workspace.");
+    });
+  }
+  function loadSampleData() {
+    void run(async () => {
+      const result = await api<{ loaded: boolean; message: string }>("/inventory/sample-data", "POST", {});
+      await refresh();
+      setMessage(result.message);
+    });
+  }
+  function removeSampleData() {
+    if (!window.confirm("Remove unused Velrona sample products and their sample stock history?")) return;
+    void run(async () => {
+      const result = await api<{ removed: number; message: string }>("/inventory/sample-data/remove", "POST", {});
+      await refresh();
+      setMessage(result.message);
     });
   }
   function createInvoice(event: FormEvent<HTMLFormElement>) {
@@ -1329,6 +1388,7 @@ export default function Home() {
       ),
     ]);
     setSelected({ ...invoice, whatsappMessages });
+    setInvoiceEditMode(false);
   }
   function issueInvoice(id: string) {
     void run(async () => {
@@ -1336,6 +1396,35 @@ export default function Home() {
       await refresh();
       await openInvoice(id);
       setMessage("Invoice issued.");
+    });
+  }
+  function updateInvoiceLines(event: FormEvent<HTMLFormElement>, invoice: Detail) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    void run(async () => {
+      const lines = invoice.lines.map((line, index) => {
+        const quantity = Number(data.getAll("editQuantity")[index]);
+        const price = Number(data.getAll("editPrice")[index]);
+        const description = String(data.getAll("editDescription")[index] || "").trim();
+        if (!description || !Number.isSafeInteger(quantity) || quantity < 1 || !Number.isFinite(price) || price < 0 || Math.round(price * 100) !== price * 100)
+          throw new Error(`Check invoice line ${index + 1}: enter a description, positive whole quantity, and price with up to two decimals.`);
+        return { description, quantity, unitPriceMinor: Math.round(price * 100), productId: line.product_id };
+      });
+      await api(`/finance/invoices/${invoice.id}`, "PATCH", { lines });
+      await refresh();
+      await openInvoice(invoice.id);
+      setInvoiceEditMode(false);
+      setMessage(invoice.status === "draft" ? "Draft invoice updated." : "Invoice updated and stock ledger adjusted.");
+    });
+  }
+  function cancelInvoice(id: string) {
+    if (!window.confirm("Cancel this invoice? Issued product quantities will be returned to stock.")) return;
+    void run(async () => {
+      const result = await api<{ alreadyCancelled: boolean }>(`/finance/invoices/${id}/cancel`, "POST", {});
+      await refresh();
+      await openInvoice(id);
+      setMessage(result.alreadyCancelled ? "This invoice was already cancelled." : "Invoice cancelled and stock returned.");
     });
   }
   function sendWhatsApp(
@@ -1669,8 +1758,8 @@ export default function Home() {
           <div className="onboarding-tool-intro">
             <div>
               <p className="eyebrow">VELRONA ONE · WORKSPACE SETUP</p>
-              <h1>Choose the tools for your business</h1>
-              <p className="onboarding-intro">Start with a workspace that matches the work you do. You can switch tools later from the sidebar.</p>
+              <h1>Open your shared workspace</h1>
+              <p className="onboarding-intro">Billing &amp; Invoicing and Inventory &amp; Stock are both included for this business. Choose which screen to open first; switch between them anytime from the same sidebar.</p>
             </div>
             <div className="onboarding-company-chip">
               <span className="onboarding-company-avatar">{(organization?.trade_name || organization?.name || "V").slice(0, 1).toUpperCase()}</span>
@@ -1691,7 +1780,7 @@ export default function Home() {
               <span className="tool-choice-features"><span>GST invoices &amp; reports</span><span>Customer records</span><span>Payment tracking</span></span>
               {billingModuleStatus?.status === "down" && <span className="tool-choice-status-message">{billingModuleStatus.message || "This workspace is temporarily unavailable."}</span>}
               {!billingModuleStatus && platformStatusUnavailable && <span className="tool-choice-status-message">We can’t confirm availability right now. Please try again shortly.</span>}
-              <span className="tool-choice-action">Open billing workspace <b aria-hidden="true">→</b></span>
+              <span className="tool-choice-action">Start in Billing <b aria-hidden="true">→</b></span>
             </button>
             <button className="tool-choice" disabled={busy || inventoryModuleStatus?.status !== "operational"} onClick={() => openModule("inventory")}>
               <span className="tool-choice-top"><span className="tool-choice-icon tool-choice-inventory-icon">▦</span><span className={`tool-choice-ready ${inventoryModuleStatus?.status === "down" ? "tool-choice-down" : !inventoryModuleStatus ? "tool-choice-unknown" : ""}`}><i /> {statusBadgeText(inventoryModuleStatus)}</span></span>
@@ -1699,10 +1788,10 @@ export default function Home() {
               <span className="tool-choice-features"><span>Product catalogue</span><span>Stock in &amp; out</span><span>Low stock visibility</span></span>
               {inventoryModuleStatus?.status === "down" && <span className="tool-choice-status-message">{inventoryModuleStatus.message || "This workspace is temporarily unavailable."}</span>}
               {!inventoryModuleStatus && platformStatusUnavailable && <span className="tool-choice-status-message">We can’t confirm availability right now. Please try again shortly.</span>}
-              <span className="tool-choice-action">Open inventory workspace <b aria-hidden="true">→</b></span>
+              <span className="tool-choice-action">Start in Inventory <b aria-hidden="true">→</b></span>
             </button>
           </div>
-          <div className="onboarding-roadmap"><span className="onboarding-roadmap-icon">✦</span><div><strong>Your business, in one place</strong><p>More Velrona One tools will appear here as they become available.</p></div><span className="onboarding-roadmap-tag">MORE TO COME</span></div>
+          <div className="onboarding-roadmap"><span className="onboarding-roadmap-icon">✦</span><div><strong>One product catalogue, one stock balance</strong><p>Products and invoice stock movements stay shared across both tools in this workspace.</p></div><span className="onboarding-roadmap-tag">ONE ERP</span></div>
           {message && <div className="notice error">{message}</div>}
         </section>
       </main>
@@ -1719,11 +1808,9 @@ export default function Home() {
     Number(invoice.paid_minor),
   );
   const customerCount = parties.filter((p) => p.kind === "customer").length;
-  const enabledModuleTabs = selectedModule === "inventory"
-    ? moduleTabs.filter((item) => item.key === "inventory")
-    : selectedModule === "billing"
-      ? moduleTabs.filter((item) => item.key !== "inventory")
-      : moduleTabs;
+  // One selected module is the initial landing choice only. Once in a
+  // workspace, Billing and Inventory share the same navigation and records.
+  const enabledModuleTabs = moduleTabs;
   const nav = platformAdmin
     ? [...enabledModuleTabs, { key: "platform" as const, label: "Platform admin" }]
     : enabledModuleTabs;
@@ -1851,6 +1938,13 @@ export default function Home() {
   const lowStockProducts = inventoryProducts.filter(
     (product) => product.is_active && product.stock_on_hand <= product.reorder_level,
   );
+  const inventoryCategories = [...new Set(inventoryProducts.map((product) => product.category).filter((category): category is string => Boolean(category)))].sort((a, b) => a.localeCompare(b));
+  const filteredInventoryProducts = inventoryProducts.filter((product) => {
+    const term = productQuery.trim().toLowerCase();
+    return (!term || `${product.sku} ${product.name} ${product.category || ""}`.toLowerCase().includes(term)) &&
+      (!inventoryCategoryFilter || product.category === inventoryCategoryFilter) &&
+      (!lowStockOnly || (product.is_active && product.stock_on_hand <= product.reorder_level));
+  });
   const totalStockUnits = inventoryProducts.reduce(
     (sum, product) => sum + product.stock_on_hand,
     0,
@@ -1876,7 +1970,7 @@ export default function Home() {
                 organization?.name ||
                 "Your business"}
             </strong>
-            <small>{selectedModule === "inventory" ? "Inventory workspace" : "Billing workspace"}</small>
+            <small>Billing + Inventory workspace</small>
           </span>
           <span className="organization-switcher-chevron" aria-hidden="true">
             ⌄
@@ -1915,7 +2009,7 @@ export default function Home() {
         <div className="sidebar-bottom">
           <div className="plan-card">
             <span className="plan-dot" /> Trial workspace
-            <small>{selectedModule === "inventory" ? "Inventory module is ready" : "Billing module is ready"}</small>
+            <small>Billing and Inventory are available</small>
           </div>
           <button className="change-tool" onClick={() => { setMessage(""); setOnboardingStep("tools"); }}>▦ <span>Switch tool</span></button>
           <button className="signout" onClick={signOut}>
@@ -2395,6 +2489,7 @@ export default function Home() {
                       <div className="invoice-line-head">
                         <strong>Line items</strong>
                         <span>Description · quantity · unit price</span>
+                        <button className="inline-link" type="button" onClick={() => { setTab("inventory"); setShowProductForm(true); setProductEditing(null); }}>Manage shared products →</button>
                       </div>
                       {Array.from({ length: invoiceLineCount }, (_, index) => (
                         <div className="invoice-line-row" key={index}>
@@ -2844,44 +2939,15 @@ export default function Home() {
                 <section className="panel">
                   <div className="panel-heading">
                     <div>
-                      <h2>Add a product</h2>
-                      <p className="muted">Create a stock-tracked item</p>
+                      <h2>Shared product master</h2>
+                      <p className="muted">Products created here are immediately available to invoice lines in Billing.</p>
                     </div>
                     <span className="panel-icon">＋</span>
                   </div>
-                  <form className="form-grid" onSubmit={createInventoryProduct}>
-                    <label>
-                      SKU
-                      <input name="sku" placeholder="SKU-001" required maxLength={60} />
-                    </label>
-                    <label>
-                      Product name
-                      <input name="productName" placeholder="Product name" required maxLength={160} />
-                    </label>
-                    <label>
-                      Unit
-                      <input name="unit" placeholder="pcs, kg, box" defaultValue="pcs" required maxLength={20} />
-                    </label>
-                    <label>
-                      Selling price (₹)
-                      <input name="salePrice" type="number" min="0" step="0.01" placeholder="0.00" />
-                    </label>
-                    <label>
-                      Cost price (₹)
-                      <input name="costPrice" type="number" min="0" step="0.01" placeholder="0.00" />
-                    </label>
-                    <label>
-                      Reorder point
-                      <input name="reorderLevel" type="number" min="0" step="1" defaultValue="0" required />
-                    </label>
-                    <label>
-                      Opening stock
-                      <input name="openingStock" type="number" min="0" step="1" defaultValue="0" required />
-                    </label>
-                    <div className="inventory-form-submit">
-                      <button className="primary" disabled={busy}>Add product →</button>
-                    </div>
-                  </form>
+                  <div className="inventory-shared-master-actions">
+                    <button className="primary" type="button" onClick={() => { setProductEditing(null); setShowProductForm(true); }}>＋ Add a product</button>
+                    <span className="muted">One product record, one stock balance, shared across both tools.</span>
+                  </div>
                 </section>
 
                 <section className="panel">
@@ -2908,9 +2974,22 @@ export default function Home() {
                     </label>
                     <label>
                       Movement
-                      <select name="direction" defaultValue="in">
+                      <select name="direction" defaultValue="in" onChange={(event) => {
+                        const type = event.currentTarget.form?.elements.namedItem("movementType") as HTMLSelectElement | null;
+                        if (type) type.value = event.currentTarget.value === "out" ? "correction" : "stock_in";
+                      }}>
                         <option value="in">Stock in</option>
                         <option value="out">Stock out</option>
+                      </select>
+                    </label>
+                    <label>
+                      Movement type
+                      <select name="movementType" defaultValue="stock_in">
+                        <option value="stock_in">Stock in</option>
+                        <option value="purchase">Purchase receipt</option>
+                        <option value="return">Customer return</option>
+                        <option value="correction">Manual correction</option>
+                        <option value="damage">Damage / write-off</option>
                       </select>
                     </label>
                     <label>
@@ -2936,7 +3015,12 @@ export default function Home() {
               <div className="section-heading inventory-section-heading">
                 <div>
                   <h2>Products and stock</h2>
-                  <p className="muted">Products linked to invoices are deducted when the invoice is issued.</p>
+                  <p className="muted">Invoices deduct on issue; edits and cancellations write reversal movements to the stock ledger.</p>
+                </div>
+                <div className="inventory-list-filters">
+                  <label className="inventory-search"><span className="sr-only">Search products</span><input value={productQuery} onChange={(event) => setProductQuery(event.target.value)} placeholder="Search SKU or product" /></label>
+                  <label><span className="sr-only">Filter category</span><select value={inventoryCategoryFilter} onChange={(event) => setInventoryCategoryFilter(event.target.value)}><option value="">All categories</option>{inventoryCategories.map((category) => <option value={category} key={category}>{category}</option>)}</select></label>
+                  <button className={lowStockOnly ? "secondary-action active-filter" : "secondary-action"} type="button" onClick={() => setLowStockOnly((value) => !value)}>Low stock {lowStockProducts.length}</button>
                 </div>
               </div>
               <div className="table-wrap inventory-table-wrap">
@@ -2945,42 +3029,76 @@ export default function Home() {
                     <tr>
                       <th>SKU</th>
                       <th>PRODUCT</th>
+                      <th>CATEGORY</th>
                       <th>ON HAND</th>
-                      <th>REORDER POINT</th>
                       <th>SELLING PRICE</th>
+                      <th>STOCK VALUE</th>
                       <th>STOCK STATUS</th>
+                      <th></th>
                     </tr>
                   </thead>
                   <tbody>
-                    {inventoryProducts.map((product) => {
+                    {filteredInventoryProducts.map((product) => {
                       const lowStock = product.stock_on_hand <= product.reorder_level;
                       return (
-                        <tr key={product.id}>
+                        <tr key={product.id} className={`${lowStock ? "inventory-low-stock-row" : ""} ${product.stock_on_hand < 0 ? "inventory-negative-stock-row" : ""}`}>
                           <td><strong>{product.sku}</strong></td>
                           <td>
                             <strong>{product.name}</strong>
-                            <small>{product.unit} · Cost {money(product.cost_price_minor, "INR")}</small>
+                            <small>{product.unit}{product.hsn_code ? ` · HSN ${product.hsn_code}` : ""}{product.is_sample ? " · SAMPLE" : ""}</small>
                           </td>
+                          <td>{product.category || "—"}</td>
                           <td><strong>{product.stock_on_hand.toLocaleString("en-IN")} {product.unit}</strong></td>
-                          <td>{product.reorder_level} {product.unit}</td>
                           <td>{money(product.sale_price_minor, "INR")}</td>
+                          <td>{money(Number(product.cost_price_minor) * product.stock_on_hand, "INR")}</td>
                           <td>
-                            <span className={`badge ${lowStock ? "overdue" : "paid"}`}>
-                              {lowStock ? "Low stock" : "In stock"}
+                            <span className={`badge ${product.stock_on_hand < 0 ? "overdue" : lowStock ? "overdue" : "paid"}`}>
+                              {product.stock_on_hand < 0 ? "Negative stock" : lowStock ? "Low stock" : "In stock"}
                             </span>
                           </td>
+                          <td><button className="secondary-action" type="button" onClick={() => { setProductEditing(product); setShowProductForm(true); }}>Edit</button></td>
                         </tr>
                       );
                     })}
                   </tbody>
                 </table>
-                {!inventoryProducts.length && (
+                {!filteredInventoryProducts.length && (
                   <Empty
-                    label="No products yet"
-                    description="Add a product with its SKU, unit, price and opening stock to start tracking inventory."
+                    label={inventoryProducts.length ? "No matching products" : "No products yet"}
+                    description={inventoryProducts.length ? "Adjust the product search or category filter." : "Add a product or load clearly marked sample data to start tracking stock."}
                   />
                 )}
               </div>
+
+              <section className="panel inventory-workspace-settings">
+                <div><h2>Workspace stock policy</h2><p className="muted">Drafts do not reserve or reduce stock. This setting is checked when an invoice is issued.</p></div>
+                <label className="setting-toggle"><input type="checkbox" checked={inventorySettings.allow_negative_stock} disabled={busy} onChange={(event) => setAllowNegativeStock(event.target.checked)} /><span><strong>Allow negative stock</strong><small>When off, issuing or editing an invoice that exceeds stock is blocked.</small></span></label>
+              </section>
+              <section className="panel inventory-demo-panel">
+                <div><h2>Trial sample data</h2><p className="muted">Sample products are labelled SAMPLE and are kept separate from customer-created products. Removing them is blocked once an invoice uses them.</p></div>
+                <div>{inventorySettings.sample_data_loaded_at ? <><span className="badge paid">Sample products loaded</span><button className="secondary-action" type="button" disabled={busy} onClick={removeSampleData}>Remove unused sample data</button></> : <button className="secondary-action" type="button" disabled={busy} onClick={loadSampleData}>Load sample data</button>}</div>
+              </section>
+
+              {showProductForm && (
+                <div className="modal-backdrop" onMouseDown={() => { setShowProductForm(false); setProductEditing(null); }}>
+                  <section className="modal product-editor-modal" onMouseDown={(event) => event.stopPropagation()}>
+                    <div className="modal-top"><div><p className="eyebrow">SHARED PRODUCT MASTER</p><h2>{productEditing ? "Edit product" : "Add a product"}</h2></div><button className="close" type="button" onClick={() => { setShowProductForm(false); setProductEditing(null); }}>×</button></div>
+                    <form className="form-grid" key={productEditing?.id || "new-product"} onSubmit={createInventoryProduct}>
+                      <label>SKU<input name="sku" defaultValue={productEditing?.sku || ""} placeholder="SKU-001" required maxLength={60} /></label>
+                      <label>Product name<input name="productName" defaultValue={productEditing?.name || ""} placeholder="Product name" required maxLength={160} /></label>
+                      <label>Category<input name="category" defaultValue={productEditing?.category || ""} placeholder="Office supplies" maxLength={100} /></label>
+                      <label>Unit<input name="unit" defaultValue={productEditing?.unit || "pcs"} placeholder="pcs, kg, box" required maxLength={20} /></label>
+                      <label>Selling price (₹)<input name="salePrice" type="number" min="0" step="0.01" defaultValue={productEditing ? (Number(productEditing.sale_price_minor) / 100).toFixed(2) : ""} /></label>
+                      <label>Cost price (₹)<input name="costPrice" type="number" min="0" step="0.01" defaultValue={productEditing ? (Number(productEditing.cost_price_minor) / 100).toFixed(2) : ""} /></label>
+                      <label>HSN code<input name="hsnCode" defaultValue={productEditing?.hsn_code || ""} maxLength={20} /></label>
+                      <label>GST percentage<input name="gstPercent" type="number" min="0" max="100" step="0.01" defaultValue={productEditing ? String(productEditing.gst_rate_bps / 100) : "0"} /></label>
+                      <label>Reorder point<input name="reorderLevel" type="number" min="0" step="1" defaultValue={productEditing?.reorder_level ?? 0} required /></label>
+                      {productEditing ? <label className="consent-check"><input name="isActive" type="checkbox" defaultChecked={productEditing.is_active} /> Product is active</label> : <label>Opening stock<input name="openingStock" type="number" min="0" step="1" defaultValue="0" required /></label>}
+                      <div className="inventory-form-submit full"><button className="primary" disabled={busy}>{productEditing ? "Save product changes" : "Add product"}</button><button className="secondary-action" type="button" onClick={() => { setShowProductForm(false); setProductEditing(null); }}>Cancel</button></div>
+                    </form>
+                  </section>
+                </div>
+              )}
 
               <div className="section-heading inventory-section-heading">
                 <div>
@@ -2996,6 +3114,9 @@ export default function Home() {
                       <th>PRODUCT</th>
                       <th>MOVEMENT</th>
                       <th>QUANTITY</th>
+                      <th>STOCK AFTER</th>
+                      <th>REFERENCE</th>
+                      <th>CREATED BY</th>
                       <th>REASON</th>
                     </tr>
                   </thead>
@@ -3004,10 +3125,13 @@ export default function Home() {
                       <tr key={movement.id}>
                         <td>{new Date(movement.created_at).toLocaleString()}</td>
                         <td><strong>{movement.sku}</strong><small>{movement.product_name}</small></td>
-                        <td>{movement.movement_type === "sale" ? "Invoice sale" : movement.movement_type}</td>
+                        <td>{movement.movement_type === "sale" ? "Invoice sale" : movement.movement_type.replaceAll("_", " ")}</td>
                         <td className={movement.quantity_delta < 0 ? "inventory-quantity-out" : "inventory-quantity-in"}>
                           {movement.quantity_delta > 0 ? "+" : ""}{movement.quantity_delta}
                         </td>
+                        <td>{movement.stock_before} → {movement.stock_after}</td>
+                        <td>{movement.reference_type === "invoice" || movement.reference_type === "invoice_edit" ? <button className="inline-link" type="button" onClick={() => movement.invoice_id && void openInvoice(movement.invoice_id)}>{movement.reference_type} · {movement.reference_id?.slice(0, 8)}</button> : movement.reference_type || "—"}</td>
+                        <td>{movement.created_by_email || "Legacy actor unavailable"}</td>
                         <td>{movement.reason}</td>
                       </tr>
                     ))}
@@ -3857,7 +3981,7 @@ export default function Home() {
             >
               Download / print invoice PDF
             </button>
-            {selected.status !== "draft" && (
+            {selected.status !== "draft" && selected.status !== "void" && (
               <button
                 className="secondary-action"
                 type="button"
@@ -4150,6 +4274,33 @@ export default function Home() {
                 Generated by Velrona One · Billing ERP
               </footer>
             </article>
+            {(selected.status === "draft" || selected.status === "issued") && Number(selected.paid_minor) === 0 && !invoiceEditMode && (
+              <button className="secondary-action" type="button" onClick={() => setInvoiceEditMode(true)}>
+                Edit invoice items
+              </button>
+            )}
+            {invoiceEditMode && (selected.status === "draft" || selected.status === "issued") && (
+              <form className="panel invoice-edit-panel" onSubmit={(event) => updateInvoiceLines(event, selected)}>
+                <div className="panel-heading"><div><h3>Edit invoice items</h3><p className="muted">Finalized invoice edits reverse old stock and apply the new quantities in the same transaction.</p></div></div>
+                {selected.lines.map((line, index) => {
+                  const product = inventoryProducts.find((item) => item.id === line.product_id);
+                  return (
+                    <div className="invoice-line-row" key={`${line.product_id || "service"}-${index}`}>
+                      <label>Description<input name="editDescription" defaultValue={line.description} required maxLength={500} /></label>
+                      <label>Quantity<input name="editQuantity" type="number" min="1" step="1" defaultValue={line.quantity} required /></label>
+                      <label>Unit price<input name="editPrice" type="number" min="0" step="0.01" defaultValue={(Number(line.unit_price_minor) / 100).toFixed(2)} required /></label>
+                      <small>{product ? `${product.sku} · current stock ${product.stock_on_hand} ${product.unit}` : "Service line (not stock tracked)"}</small>
+                    </div>
+                  );
+                })}
+                <div className="invoice-edit-actions"><button className="primary" disabled={busy}>Save invoice changes</button><button className="secondary-action" type="button" onClick={() => setInvoiceEditMode(false)}>Discard</button></div>
+              </form>
+            )}
+            {(selected.status === "draft" || selected.status === "issued") && Number(selected.paid_minor) === 0 && (
+              <button className="secondary-action invoice-cancel-action" type="button" disabled={busy} onClick={() => cancelInvoice(selected.id)}>
+                Cancel invoice and restore stock
+              </button>
+            )}
             {selected.status === "draft" && (
               <button
                 className="primary wide"

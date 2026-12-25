@@ -1,11 +1,17 @@
 import 'dotenv/config';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pool } from './db';
 
 async function main() {
-  const sql = readFileSync(join(__dirname, '..', 'sql', '001_initial.sql'), 'utf8');
-  await pool.query(sql);
+  const directory = join(__dirname, '..', 'sql');
+  const migrations = readdirSync(directory)
+    .filter((file) => /^\d+_.*\.sql$/.test(file))
+    .sort();
+  for (const migration of migrations) {
+    await pool.query(readFileSync(join(directory, migration), 'utf8'));
+    console.log(`Applied ${migration}`);
+  }
   console.log('Database schema ready');
   await pool.end();
 }
