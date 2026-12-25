@@ -1,7 +1,9 @@
 -- Expand workspace membership roles without dropping any existing membership.
 ALTER TABLE core.memberships DROP CONSTRAINT IF EXISTS memberships_role_check;
 ALTER TABLE core.memberships ADD CONSTRAINT memberships_role_check
-  CHECK (role IN ('owner','admin','manager','cashier','member'));
+  -- Migrations are replayed on deploy. Keep this earlier migration compatible
+  -- with roles introduced by later migrations and already present in live data.
+  CHECK (role IN ('owner','admin','manager','cashier','member','inventory_staff','accountant','viewer'));
 UPDATE core.memberships SET role='cashier' WHERE role='member';
 ALTER TABLE core.memberships ADD COLUMN IF NOT EXISTS can_view_cost boolean;
 ALTER TABLE core.memberships ADD COLUMN IF NOT EXISTS can_delete_invoices boolean;
