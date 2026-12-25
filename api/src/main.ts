@@ -5,6 +5,7 @@ import { NestFactory } from "@nestjs/core";
 import { AuthController, AuthGuard } from "./auth";
 import { FinanceController } from "./finance";
 import { InventoryController } from "./inventory";
+import { PlatformStatusController } from "./platform-status";
 import { query } from "./db";
 import {
   PlatformOrganizationController,
@@ -32,6 +33,7 @@ class HealthController {
     WhatsAppContactController,
     WhatsAppStatusController,
     PlatformOrganizationController,
+    PlatformStatusController,
   ],
   providers: [AuthGuard],
 })

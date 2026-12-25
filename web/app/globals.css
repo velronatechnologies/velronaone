@@ -277,6 +277,12 @@ input::placeholder {
   background: transparent;
   color: #536178;
   font-weight: 600;
+  transition: background-color .16s ease, color .16s ease;
+  border-radius: 8px;
+}
+.onboarding-link:hover {
+  background: #fef3f2;
+  color: #c43228;
 }
 .onboarding-card {
   width: min(760px, 100%);
@@ -381,18 +387,26 @@ input::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.onboarding-company-chip > i {
+.onboarding-company-check {
   align-items: center;
   background: #eaf7f1;
   border-radius: 50%;
   color: #29966b;
   display: flex;
-  font-size: 11px;
-  font-style: normal;
   height: 22px;
   justify-content: center;
   margin-left: auto;
   width: 22px;
+}
+.onboarding-company-check svg,
+.onboarding-progress-done svg {
+  fill: none;
+  height: 14px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  width: 14px;
 }
 .onboarding-progress {
   align-items: center;
@@ -417,12 +431,12 @@ input::placeholder {
   justify-content: center;
   width: 25px;
 }
-.onboarding-progress strong { font-size: 11px; }
 .onboarding-progress-done > span {
   background: #eaf7f1;
   border-color: #ceeadd !important;
   color: #29966b;
 }
+.onboarding-progress strong { font-size: 11px; }
 .onboarding-progress-active { color: #2a6bc9 !important; }
 .onboarding-progress-active > span {
   background: #2a6bc9;
@@ -456,16 +470,6 @@ input::placeholder {
   position: relative;
   text-align: left;
   transition: border-color .18s ease, box-shadow .18s ease, transform .18s ease;
-}
-.tool-choice::before {
-  background: #2a6bc9;
-  border-radius: 16px 16px 0 0;
-  content: "";
-  height: 3px;
-  left: -1px;
-  position: absolute;
-  right: -1px;
-  top: -1px;
 }
 .tool-choice:hover:not(:disabled) {
   border-color: #8ab0e7;
@@ -511,6 +515,16 @@ input::placeholder {
   height: 5px;
   width: 5px;
 }
+.tool-choice-ready.tool-choice-down {
+  background: #fff1f0;
+  color: #b42318;
+}
+.tool-choice-ready.tool-choice-down i { background: #d92d20; }
+.tool-choice-ready.tool-choice-unknown {
+  background: #f2f4f7;
+  color: #667085;
+}
+.tool-choice-ready.tool-choice-unknown i { background: #98a2b3; }
 .tool-choice-copy {
   display: grid;
   gap: 7px;
@@ -546,6 +560,12 @@ input::placeholder {
   color: #536178;
   font-size: 9px;
   padding: 6px 8px;
+}
+.tool-choice-status-message {
+  color: #b42318;
+  font-size: 11px;
+  line-height: 1.4;
+  margin-top: 10px;
 }
 .tool-choice-action {
   align-items: center;
@@ -601,6 +621,54 @@ input::placeholder {
   margin-left: auto;
   padding: 6px 8px;
 }
+.platform-availability-panel { margin-bottom: 18px; }
+.platform-availability-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.platform-module-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  min-width: 0;
+  padding: 16px;
+}
+.platform-module-heading {
+  align-items: center;
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+}
+.platform-module-heading > div { display: grid; gap: 4px; }
+.platform-module-heading strong { color: var(--ink); font-size: 14px; }
+.platform-module-heading small,
+.platform-status-updated { color: var(--muted-ink); font-size: 10px; }
+.platform-downtime-input { gap: 6px; }
+.platform-downtime-input input { min-height: 38px; }
+.platform-downtime-copy {
+  background: #fff4f2;
+  border-radius: 8px;
+  color: #b42318;
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
+  padding: 10px 12px;
+}
+.platform-down-button {
+  align-self: flex-start;
+  border-color: #f2c7c2;
+  color: #b42318;
+}
+.platform-down-button:hover { background: #fff4f2; }
+.platform-restore-button {
+  align-self: flex-start;
+  background: #24835f;
+}
+.platform-status-updated { margin-top: -8px; }
 .change-tool {
   display: flex;
   align-items: center;
@@ -633,6 +701,7 @@ input::placeholder {
   .tool-choice { min-height: 285px; padding: 21px 19px 0; }
   .onboarding-roadmap { align-items: flex-start; }
   .onboarding-roadmap-tag { display: none; }
+  .platform-availability-grid { grid-template-columns: 1fr; }
   .onboarding-actions .primary { width: 100%; }
 }
 .app-shell {

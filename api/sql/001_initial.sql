@@ -28,6 +28,16 @@ ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS country_code char(2) NOT
 ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS setup_completed_at timestamptz;
 ALTER TABLE core.organizations ADD COLUMN IF NOT EXISTS selected_module text
   CHECK (selected_module IN ('billing', 'inventory'));
+CREATE TABLE IF NOT EXISTS core.platform_module_status (
+  module_key text PRIMARY KEY CHECK (module_key IN ('billing', 'inventory')),
+  status text NOT NULL DEFAULT 'operational' CHECK (status IN ('operational', 'down')),
+  message text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  updated_by uuid
+);
+INSERT INTO core.platform_module_status(module_key)
+VALUES ('billing'), ('inventory')
+ON CONFLICT (module_key) DO NOTHING;
 CREATE TABLE IF NOT EXISTS core.users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   email text NOT NULL UNIQUE,

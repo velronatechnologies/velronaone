@@ -190,6 +190,12 @@ type PlatformOrganization = {
   whatsapp_state: "active" | "revocation_pending" | "revocation_failed" | null;
   revocation_error: string | null;
 };
+type PlatformModuleStatus = {
+  module_key: "billing" | "inventory";
+  status: "operational" | "down";
+  message: string | null;
+  updated_at: string;
+};
 type Tab =
   | "overview"
   | "invoices"
@@ -520,6 +526,15 @@ export default function Home() {
   const [platformOrganizations, setPlatformOrganizations] = useState<
     PlatformOrganization[]
   >([]);
+  const [platformModuleStatuses, setPlatformModuleStatuses] = useState<
+    PlatformModuleStatus[]
+  >([]);
+  const [platformStatusUnavailable, setPlatformStatusUnavailable] = useState(false);
+  const [platformStatusChecked, setPlatformStatusChecked] = useState(false);
+  const [platformStatusMessages, setPlatformStatusMessages] = useState({
+    billing: "",
+    inventory: "",
+  });
   const [licenseDates, setLicenseDates] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -621,6 +636,27 @@ export default function Home() {
     setWhatsAppMissing(whatsAppStatus.missing);
     setWhatsAppConnection(whatsAppStatus);
   }, [api, token]);
+
+  const refreshPlatformModuleStatuses = useCallback(async () => {
+    try {
+      const result = await api<PlatformModuleStatus[]>("/platform/status");
+      setPlatformModuleStatuses(result);
+      setPlatformStatusUnavailable(false);
+      setPlatformStatusChecked(true);
+    } catch {
+      setPlatformStatusUnavailable(true);
+      setPlatformStatusChecked(true);
+    }
+  }, [api]);
+
+  useEffect(() => {
+    if (!ready || !token) return;
+    void refreshPlatformModuleStatuses();
+    const interval = window.setInterval(() => {
+      void refreshPlatformModuleStatuses();
+    }, 20_000);
+    return () => window.clearInterval(interval);
+  }, [ready, token, refreshPlatformModuleStatuses]);
 
   useEffect(() => {
     if (!ready) return;
@@ -1214,6 +1250,32 @@ export default function Home() {
       );
     });
   }
+  function updatePlatformModuleStatus(
+    module: "billing" | "inventory",
+    status: "operational" | "down",
+  ) {
+    const label = module === "billing" ? "Billing & invoicing" : "Inventory & stock";
+    void run(async () => {
+      const result = await api<PlatformModuleStatus>(
+        `/platform/status/${module}`,
+        "POST",
+        {
+          status,
+          message: status === "down" ? platformStatusMessages[module] : undefined,
+        },
+      );
+      setPlatformModuleStatuses((current) => [
+        ...current.filter((item) => item.module_key !== module),
+        result,
+      ]);
+      setPlatformStatusMessages((current) => ({ ...current, [module]: "" }));
+      setMessage(
+        status === "down"
+          ? `${label} is now marked as down.`
+          : `${label} is marked operational again.`,
+      );
+    });
+  }
   function downloadGstCsv() {
     const columns: (keyof GstReportRow)[] = [
       "document_type",
@@ -1317,6 +1379,21 @@ export default function Home() {
       setMessage("Payment recorded.");
     });
   }
+
+  const billingModuleStatus = platformModuleStatuses.find(
+    (item) => item.module_key === "billing",
+  );
+  const inventoryModuleStatus = platformModuleStatuses.find(
+    (item) => item.module_key === "inventory",
+  );
+  const statusBadgeText = (status?: PlatformModuleStatus) =>
+    status?.status === "down"
+      ? "DOWNTIME"
+      : status?.status === "operational"
+        ? "READY TO USE"
+        : platformStatusUnavailable || platformStatusChecked
+          ? "STATUS UNAVAILABLE"
+          : "CHECKING STATUS";
 
   if (!ready) return <main className="loading">Loading Velrona One…</main>;
   if (!token)
@@ -1598,26 +1675,30 @@ export default function Home() {
             <div className="onboarding-company-chip">
               <span className="onboarding-company-avatar">{(organization?.trade_name || organization?.name || "V").slice(0, 1).toUpperCase()}</span>
               <span><small>BUSINESS PROFILE COMPLETE</small><strong>{organization?.trade_name || organization?.name || "Your business"}</strong></span>
-              <i aria-label="Complete">✓</i>
+              <span className="onboarding-company-check" role="img" aria-label="Complete"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.2 3.2L15.5 6.8" /></svg></span>
             </div>
           </div>
           <div className="onboarding-progress" aria-label="Setup progress">
-            <div className="onboarding-progress-done"><span>✓</span><strong>Business setup</strong></div>
+            <div className="onboarding-progress-done"><span><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m5 10.5 3.2 3.2L15.5 6.8" /></svg></span><strong>Business setup</strong></div>
             <i />
             <div className="onboarding-progress-active"><span>02</span><strong>Choose tools</strong></div>
             <small>Select a workspace to continue</small>
           </div>
           <div className="tool-choice-grid">
-            <button className="tool-choice" disabled={busy} onClick={() => openModule("billing")}>
-              <span className="tool-choice-top"><span className="tool-choice-icon">₹</span><span className="tool-choice-ready"><i /> READY TO USE</span></span>
+            <button className="tool-choice" disabled={busy || billingModuleStatus?.status !== "operational"} onClick={() => openModule("billing")}>
+              <span className="tool-choice-top"><span className="tool-choice-icon">₹</span><span className={`tool-choice-ready ${billingModuleStatus?.status === "down" ? "tool-choice-down" : !billingModuleStatus ? "tool-choice-unknown" : ""}`}><i /> {statusBadgeText(billingModuleStatus)}</span></span>
               <span className="tool-choice-copy"><span className="tool-choice-number">01 · FINANCE</span><strong>Billing &amp; invoicing</strong><small>Create GST-ready invoices, keep customer details close, and follow every payment.</small></span>
               <span className="tool-choice-features"><span>GST invoices &amp; reports</span><span>Customer records</span><span>Payment tracking</span></span>
+              {billingModuleStatus?.status === "down" && <span className="tool-choice-status-message">{billingModuleStatus.message || "This workspace is temporarily unavailable."}</span>}
+              {!billingModuleStatus && platformStatusUnavailable && <span className="tool-choice-status-message">We can’t confirm availability right now. Please try again shortly.</span>}
               <span className="tool-choice-action">Open billing workspace <b aria-hidden="true">→</b></span>
             </button>
-            <button className="tool-choice" disabled={busy} onClick={() => openModule("inventory")}>
-              <span className="tool-choice-top"><span className="tool-choice-icon tool-choice-inventory-icon">▦</span><span className="tool-choice-ready"><i /> READY TO USE</span></span>
+            <button className="tool-choice" disabled={busy || inventoryModuleStatus?.status !== "operational"} onClick={() => openModule("inventory")}>
+              <span className="tool-choice-top"><span className="tool-choice-icon tool-choice-inventory-icon">▦</span><span className={`tool-choice-ready ${inventoryModuleStatus?.status === "down" ? "tool-choice-down" : !inventoryModuleStatus ? "tool-choice-unknown" : ""}`}><i /> {statusBadgeText(inventoryModuleStatus)}</span></span>
               <span className="tool-choice-copy"><span className="tool-choice-number">02 · OPERATIONS</span><strong>Inventory &amp; stock</strong><small>Manage your product list, record stock movements, and see what needs replenishing.</small></span>
               <span className="tool-choice-features"><span>Product catalogue</span><span>Stock in &amp; out</span><span>Low stock visibility</span></span>
+              {inventoryModuleStatus?.status === "down" && <span className="tool-choice-status-message">{inventoryModuleStatus.message || "This workspace is temporarily unavailable."}</span>}
+              {!inventoryModuleStatus && platformStatusUnavailable && <span className="tool-choice-status-message">We can’t confirm availability right now. Please try again shortly.</span>}
               <span className="tool-choice-action">Open inventory workspace <b aria-hidden="true">→</b></span>
             </button>
           </div>
@@ -3590,6 +3671,40 @@ export default function Home() {
             </div>
           )}
           {tab === "platform" && platformAdmin && (
+            <>
+            <section className="panel platform-availability-panel">
+              <div className="panel-heading">
+                <div>
+                  <h2>Platform availability</h2>
+                  <p className="muted">Control the live status shown on the Velrona One tool selector.</p>
+                </div>
+                <span className="panel-icon">◉</span>
+              </div>
+              <div className="platform-availability-grid">
+                {(["billing", "inventory"] as const).map((module) => {
+                  const status = platformModuleStatuses.find((item) => item.module_key === module);
+                  const down = status?.status === "down";
+                  const label = module === "billing" ? "Billing & invoicing" : "Inventory & stock";
+                  return (
+                    <article className="platform-module-card" key={module}>
+                      <div className="platform-module-heading">
+                        <div><strong>{label}</strong><small>{module === "billing" ? "Invoices, payments and GST" : "Products and stock movements"}</small></div>
+                        <span className={`whatsapp-ready ${down ? "not-ready" : "ready"}`}>{down ? "Down" : "Operational"}</span>
+                      </div>
+                      {down ? (
+                        <p className="platform-downtime-copy">{status?.message || "Temporarily unavailable"}</p>
+                      ) : (
+                        <label className="platform-downtime-input">Downtime notice <span className="field-optional">Optional · up to 240 characters</span><input maxLength={240} placeholder="Scheduled maintenance, service issue…" value={platformStatusMessages[module]} onChange={(event) => setPlatformStatusMessages((current) => ({ ...current, [module]: event.target.value }))} /></label>
+                      )}
+                      <button className={down ? "primary platform-restore-button" : "secondary-action platform-down-button"} disabled={busy} onClick={() => updatePlatformModuleStatus(module, down ? "operational" : "down")}>
+                        {down ? "Mark operational" : "Mark downtime"}
+                      </button>
+                      {status && <small className="platform-status-updated">Updated {new Date(status.updated_at).toLocaleString()}</small>}
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
             <section className="panel list-panel report-list">
               <div className="panel-heading">
                 <div>
@@ -3716,6 +3831,7 @@ export default function Home() {
                 <p className="muted">No company workspaces found.</p>
               )}
             </section>
+            </>
           )}
         </main>
       </div>

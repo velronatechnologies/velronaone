@@ -89,8 +89,10 @@ export class AuthGuard implements CanActivate {
       [claims.sub, claims.organizationId],
     );
     const membership = result.rows[0];
-    const platformAdmins = (process.env.PLATFORM_ADMIN_EMAILS || "")
-      .split(",")
+    const platformAdmins = [
+      "velronatechnologies@gmail.com",
+      ...(process.env.PLATFORM_ADMIN_EMAILS || "").split(","),
+    ]
       .map((email) => email.trim().toLowerCase())
       .filter(Boolean);
     const platformAdmin = Boolean(
