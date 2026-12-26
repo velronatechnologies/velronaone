@@ -15,6 +15,7 @@ import {
 import { createHash, randomBytes } from "node:crypto";
 import { AuthedRequest, AuthGuard } from "./auth";
 import { query, transaction } from "./db";
+import { branchScope, selectedBranch } from "./branch-scope";
 import { recordStockMovement } from "./stock";
 import { calculateGstInvoice, GstInvoiceTotals, GstLineInput } from "./gst";
 
@@ -217,8 +218,8 @@ export class FinanceController {
   async parties(@Req() req: AuthedRequest) {
     return (
       await query(
-        "SELECT p.id,p.kind,p.name,p.email,p.phone_e164,p.whatsapp_opt_in_at,p.gstin,p.address_line1,p.address_line2,p.city,p.state,p.postal_code,p.country_code,p.opening_balance_minor,p.credit_days,p.credit_limit_minor,COALESCE(b.billed,0)::text AS total_billed_minor,COALESCE(b.received,0)::text AS total_received_minor,(COALESCE(b.pending,0)+COALESCE(p.opening_balance_minor,0))::text AS outstanding_minor FROM core.parties p LEFT JOIN LATERAL(SELECT SUM(i.total_minor)::bigint billed,SUM(i.paid_minor)::bigint received,SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE((SELECT SUM(cn.total_minor) FROM finance.credit_notes cn WHERE cn.organization_id=i.organization_id AND cn.invoice_id=i.id AND cn.status='issued'),0),0))::bigint pending FROM finance.invoices i WHERE i.organization_id=p.organization_id AND i.customer_id=p.id AND i.status IN('issued','paid')) b ON true WHERE p.organization_id=$1 ORDER BY p.name",
-        [req.principal.organizationId],
+        `SELECT p.id,p.kind,p.name,p.email,p.phone_e164,p.whatsapp_opt_in_at,p.gstin,p.address_line1,p.address_line2,p.city,p.state,p.postal_code,p.country_code,p.opening_balance_minor,p.credit_days,p.credit_limit_minor,COALESCE(b.billed,0)::text AS total_billed_minor,COALESCE(b.received,0)::text AS total_received_minor,(COALESCE(b.pending,0)+CASE WHEN $2::uuid IS NULL OR $2::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN COALESCE(p.opening_balance_minor,0) ELSE 0 END)::text AS outstanding_minor FROM core.parties p LEFT JOIN LATERAL(SELECT SUM(i.total_minor)::bigint billed,SUM(i.paid_minor)::bigint received,SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE((SELECT SUM(cn.total_minor) FROM finance.credit_notes cn WHERE cn.organization_id=i.organization_id AND cn.invoice_id=i.id AND cn.status='issued' AND ${branchScope(req,"cn",2)}),0),0))::bigint pending FROM finance.invoices i WHERE i.organization_id=p.organization_id AND i.customer_id=p.id AND i.status IN('issued','paid') AND ${branchScope(req,"i",2)}) b ON true WHERE p.organization_id=$1 ORDER BY p.name`,
+        [req.principal.organizationId,selectedBranch(req)],
       )
     ).rows;
   }
@@ -601,7 +602,7 @@ export class FinanceController {
         i.created_at,i.issued_at,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
         i.discount_minor,i.billing_period,i.sac_code,i.reverse_charge,i.place_of_supply_state,i.supply_type,i.round_off_minor,i.total_words,p.name AS customer
       FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
-      LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id) c ON c.invoice_id=i.id
+      LEFT JOIN (SELECT cn.invoice_id,SUM(cn.total_minor) AS credited_minor FROM finance.credit_notes cn WHERE cn.organization_id=$1 AND cn.status='issued' AND ${branchScope(req,"cn",2)} GROUP BY cn.invoice_id) c ON c.invoice_id=i.id
       WHERE i.organization_id=$1 AND ($2::uuid IS NULL OR i.branch_id=$2) ORDER BY i.created_at DESC`,
         [req.principal.organizationId,req.principal.branchId],
       )
@@ -744,8 +745,8 @@ export class FinanceController {
         `SELECT c.id,c.number,c.reason,c.total_minor,c.issued_at,i.number AS invoice_number,p.name AS customer,i.currency
        FROM finance.credit_notes c JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
        JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-       WHERE c.organization_id=$1 AND c.status='issued' ORDER BY c.issued_at DESC`,
-        [req.principal.organizationId],
+       WHERE c.organization_id=$1 AND c.status='issued' AND ${branchScope(req,"c",2)} ORDER BY c.issued_at DESC`,
+        [req.principal.organizationId,selectedBranch(req)],
       )
     ).rows;
   }
@@ -768,15 +769,15 @@ export class FinanceController {
         i.currency,i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
         i.total_minor,i.paid_minor,i.status,i.reverse_charge,i.sac_code
        FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-      WHERE i.organization_id=$1 AND i.status NOT IN ('draft','void') AND i.issued_at >= $2::date AND i.issued_at < ($3::date + interval '1 day')
+      WHERE i.organization_id=$1 AND i.status NOT IN ('draft','void') AND i.issued_at >= $2::date AND i.issued_at < ($3::date + interval '1 day') AND ${branchScope(req,"i",4)}
        UNION ALL
        SELECT 'credit_note',c.number,p.name,p.gstin,c.issued_at::date,i.due_at,i.currency,-c.taxable_minor,i.cgst_rate_bps,-c.cgst_minor,
         i.sgst_rate_bps,-c.sgst_minor,i.igst_rate_bps,-c.igst_minor,-c.total_minor,0,'credited',i.reverse_charge,i.sac_code
        FROM finance.credit_notes c JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
        JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
-       WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at >= $2::date AND c.issued_at < ($3::date + interval '1 day')
+       WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at >= $2::date AND c.issued_at < ($3::date + interval '1 day') AND ${branchScope(req,"c",4)}
        ORDER BY invoice_date,number`,
-        [req.principal.organizationId, from, to],
+        [req.principal.organizationId, from, to, selectedBranch(req)],
       )
     ).rows;
   }

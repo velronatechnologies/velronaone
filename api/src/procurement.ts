@@ -240,16 +240,16 @@ export class ProcurementController {
     return (await query(
       `SELECT p.id,p.name,p.contact_person,p.email,p.phone_e164,p.gstin,p.address_line1,p.address_line2,
         p.city,p.state,p.postal_code,p.country_code,p.opening_balance_minor,p.notes,
-        (p.opening_balance_minor+COALESCE(purchases.total_minor,0)-COALESCE(returns.total_minor,0)-COALESCE(payments.paid_minor,0))::text AS pending_minor
+        (CASE WHEN $3::uuid IS NULL OR $3::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN p.opening_balance_minor ELSE 0 END+COALESCE(purchases.total_minor,0)-COALESCE(returns.total_minor,0)-COALESCE(payments.paid_minor,0))::text AS pending_minor
        FROM core.parties p
        LEFT JOIN (SELECT supplier_id,SUM(total_minor) AS total_minor FROM finance.purchases
-         WHERE organization_id=$1 AND status IN ('confirmed','posted') GROUP BY supplier_id) purchases ON purchases.supplier_id=p.id
+         WHERE organization_id=$1 AND status IN ('confirmed','posted') AND ($3::uuid IS NULL OR branch_id=$3) GROUP BY supplier_id) purchases ON purchases.supplier_id=p.id
        LEFT JOIN (SELECT supplier_id,SUM(amount_minor) AS paid_minor FROM finance.supplier_payments
-         WHERE organization_id=$1 GROUP BY supplier_id) payments ON payments.supplier_id=p.id
+         WHERE organization_id=$1 AND ($3::uuid IS NULL OR branch_id=$3) GROUP BY supplier_id) payments ON payments.supplier_id=p.id
        LEFT JOIN (SELECT supplier_id,SUM(total_minor) AS total_minor FROM finance.debit_notes
-         WHERE organization_id=$1 AND status='issued' GROUP BY supplier_id) returns ON returns.supplier_id=p.id
+         WHERE organization_id=$1 AND status='issued' AND ($3::uuid IS NULL OR branch_id=$3) GROUP BY supplier_id) returns ON returns.supplier_id=p.id
        WHERE p.organization_id=$1 AND p.kind='vendor' AND ($2='' OR concat_ws(' ',p.name,p.contact_person,p.phone_e164,p.gstin,p.city) ILIKE '%'||$2||'%')
-       ORDER BY lower(p.name)`, [req.principal.organizationId, search],
+       ORDER BY lower(p.name)`, [req.principal.organizationId, search, req.principal.branchId],
     )).rows;
   }
 
@@ -519,13 +519,14 @@ export class ProcurementController {
       query("SELECT id,number,created_at::date AS date,total_minor AS amount_minor,'purchase_return' AS type,status FROM finance.debit_notes WHERE organization_id=$1 AND supplier_id=$2 AND ($3::uuid IS NULL OR branch_id=$3)",[org,id,req.principal.branchId]),
       query(`SELECT r.id,r.reference,r.paid_at AS date,r.amount_minor,'supplier_refund' AS type,r.payment_mode FROM finance.return_refunds r JOIN finance.debit_notes d ON d.organization_id=r.organization_id AND d.id=r.document_id WHERE r.organization_id=$1 AND d.supplier_id=$2 AND r.document_type='debit_note' AND r.direction='in' AND ($3::uuid IS NULL OR r.branch_id=$3)`,[org,id,req.principal.branchId]),
     ]);
-    const allocations=await query("SELECT payment_id,purchase_id,amount_minor FROM finance.supplier_payment_allocations WHERE organization_id=$1 AND supplier_id=$2",[org,id]);
+    const allocations=await query("SELECT a.payment_id,a.purchase_id,a.amount_minor FROM finance.supplier_payment_allocations a JOIN finance.supplier_payments sp ON sp.organization_id=a.organization_id AND sp.id=a.payment_id LEFT JOIN finance.purchases x ON x.organization_id=a.organization_id AND x.id=a.purchase_id WHERE a.organization_id=$1 AND a.supplier_id=$2 AND ($3::uuid IS NULL OR COALESCE(x.branch_id,sp.branch_id)=$3)",[org,id,req.principal.branchId]);
     const purchased=purchases.rows.filter((row)=>activePurchase(row.status)).reduce((sum,row)=>sum+Number(row.amount_minor),0);
     const paid=payments.rows.reduce((sum,row)=>sum+Number(row.amount_minor),0);
     const returned=returns.rows.filter((row)=>row.status==='issued').reduce((sum,row)=>sum+Number(row.amount_minor),0);
     const refunded=refunds.rows.reduce((sum,row)=>sum+Number(row.amount_minor),0);
-    return {supplier,opening_balance_minor:supplier.opening_balance_minor,purchases_minor:purchased,returns_minor:returned,payments_minor:paid,refunds_minor:refunded,
-      pending_minor:Number(supplier.opening_balance_minor)+purchased-returned-paid+refunded,allocations:allocations.rows,
+    const openingBalance=(!req.principal.branchId||(await query<{id:string}>("SELECT id FROM core.branches WHERE organization_id=$1 AND is_default",[org])).rows[0]?.id===req.principal.branchId)?Number(supplier.opening_balance_minor):0;
+    return {supplier,opening_balance_minor:openingBalance,purchases_minor:purchased,returns_minor:returned,payments_minor:paid,refunds_minor:refunded,
+      pending_minor:openingBalance+purchased-returned-paid+refunded,allocations:allocations.rows,
       entries:[...purchases.rows,...payments.rows,...returns.rows,...refunds.rows].sort((a,b)=>String(b.date).localeCompare(String(a.date)))};
   }
 
@@ -581,7 +582,7 @@ export class ProcurementController {
          FROM finance.purchases x LEFT JOIN finance.supplier_payment_allocations a
            ON a.organization_id=x.organization_id AND a.purchase_id=x.id
          LEFT JOIN LATERAL(SELECT SUM(total_minor) returned_minor FROM finance.debit_notes WHERE organization_id=x.organization_id AND purchase_id=x.id AND status='issued') d ON true
-         WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted')
+         WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND ($2::uuid IS NULL OR x.branch_id=$2)
          GROUP BY x.id,d.returned_minor HAVING x.total_minor-COALESCE(SUM(a.amount_minor),0)-COALESCE(d.returned_minor,0)>0
        ), payment_totals AS (
          SELECT sp.supplier_id,SUM(sp.amount_minor) AS paid_minor,
@@ -589,36 +590,36 @@ export class ProcurementController {
              JOIN finance.purchases allocated_purchase ON allocated_purchase.organization_id=a.organization_id AND allocated_purchase.id=a.purchase_id
              WHERE a.organization_id=sp.organization_id AND a.supplier_id=sp.supplier_id
                AND allocated_purchase.status IN ('confirmed','posted')),0) AS allocated_minor
-         FROM finance.supplier_payments sp WHERE sp.organization_id=$1 GROUP BY sp.organization_id,sp.supplier_id
+         FROM finance.supplier_payments sp WHERE sp.organization_id=$1 AND ($2::uuid IS NULL OR sp.branch_id=$2) GROUP BY sp.organization_id,sp.supplier_id
        )
-       SELECT p.id,p.name,p.opening_balance_minor::text,
-         (p.opening_balance_minor+COALESCE(SUM(op.pending_minor),0)-COALESCE(pt.paid_minor-pt.allocated_minor,0))::text AS pending_minor,
+       SELECT p.id,p.name,(CASE WHEN $2::uuid IS NULL OR $2::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN p.opening_balance_minor ELSE 0 END)::text opening_balance_minor,
+         (CASE WHEN $2::uuid IS NULL OR $2::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN p.opening_balance_minor ELSE 0 END+COALESCE(SUM(op.pending_minor),0)-COALESCE(pt.paid_minor-pt.allocated_minor,0))::text AS pending_minor,
          COALESCE(SUM(op.pending_minor) FILTER(WHERE op.due_date>=current_date-30),0)::text AS days_0_30_minor,
          COALESCE(SUM(op.pending_minor) FILTER(WHERE op.due_date<current_date-30 AND op.due_date>=current_date-60),0)::text AS days_31_60_minor,
          COALESCE(SUM(op.pending_minor) FILTER(WHERE op.due_date<current_date-60 AND op.due_date>=current_date-90),0)::text AS days_61_90_minor,
-         (p.opening_balance_minor+COALESCE(SUM(op.pending_minor) FILTER(WHERE op.due_date<current_date-90),0))::text AS days_90_plus_minor,
+         (CASE WHEN $2::uuid IS NULL OR $2::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN p.opening_balance_minor ELSE 0 END+COALESCE(SUM(op.pending_minor) FILTER(WHERE op.due_date<current_date-90),0))::text AS days_90_plus_minor,
          COALESCE(SUM(op.pending_minor) FILTER(WHERE op.due_date BETWEEN current_date AND current_date+7),0)::text AS due_this_week_minor
        FROM core.parties p LEFT JOIN open_purchases op ON op.organization_id=p.organization_id AND op.supplier_id=p.id
        LEFT JOIN payment_totals pt ON pt.supplier_id=p.id
        WHERE p.organization_id=$1 AND p.kind='vendor'
-       GROUP BY p.id,pt.paid_minor,pt.allocated_minor ORDER BY p.name`,[req.principal.organizationId],
+       GROUP BY p.id,pt.paid_minor,pt.allocated_minor ORDER BY p.name`,[req.principal.organizationId,req.principal.branchId],
     )).rows;
   }
 
   @Get("purchase-summary")
   async purchaseSummary(@Req() req:AuthedRequest) {
     return (await query(
-      `SELECT COALESCE((SELECT SUM(p.opening_balance_minor+COALESCE(x.total,0)-COALESCE(d.returned,0)-COALESCE(y.paid,0)) FROM core.parties p
-          LEFT JOIN (SELECT supplier_id,SUM(total_minor) total FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') GROUP BY supplier_id)x ON x.supplier_id=p.id
-          LEFT JOIN (SELECT supplier_id,SUM(total_minor) returned FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' GROUP BY supplier_id)d ON d.supplier_id=p.id
-          LEFT JOIN (SELECT supplier_id,SUM(amount_minor) paid FROM finance.supplier_payments WHERE organization_id=$1 GROUP BY supplier_id)y ON y.supplier_id=p.id
+      `SELECT COALESCE((SELECT SUM(CASE WHEN $2::uuid IS NULL OR $2::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN p.opening_balance_minor ELSE 0 END+COALESCE(x.total,0)-COALESCE(d.returned,0)-COALESCE(y.paid,0)) FROM core.parties p
+          LEFT JOIN (SELECT supplier_id,SUM(total_minor) total FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') AND ($2::uuid IS NULL OR branch_id=$2) GROUP BY supplier_id)x ON x.supplier_id=p.id
+          LEFT JOIN (SELECT supplier_id,SUM(total_minor) returned FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' AND ($2::uuid IS NULL OR branch_id=$2) GROUP BY supplier_id)d ON d.supplier_id=p.id
+          LEFT JOIN (SELECT supplier_id,SUM(amount_minor) paid FROM finance.supplier_payments WHERE organization_id=$1 AND ($2::uuid IS NULL OR branch_id=$2) GROUP BY supplier_id)y ON y.supplier_id=p.id
           WHERE p.organization_id=$1 AND p.kind='vendor'),0)::text AS total_payable_minor,
-        (COALESCE((SELECT SUM(total_minor) FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') AND purchase_date>=date_trunc('month',current_date)),0)-COALESCE((SELECT SUM(total_minor) FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' AND created_at>=date_trunc('month',current_date)),0))::text AS purchases_this_month_minor,
+        (COALESCE((SELECT SUM(total_minor) FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') AND purchase_date>=date_trunc('month',current_date) AND ($2::uuid IS NULL OR branch_id=$2)),0)-COALESCE((SELECT SUM(total_minor) FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' AND created_at>=date_trunc('month',current_date) AND ($2::uuid IS NULL OR branch_id=$2)),0))::text AS purchases_this_month_minor,
         COALESCE((SELECT SUM(x.total_minor-COALESCE(a.allocated,0)-COALESCE(d.returned,0)) FROM finance.purchases x LEFT JOIN
           (SELECT purchase_id,SUM(amount_minor) allocated FROM finance.supplier_payment_allocations WHERE organization_id=$1 GROUP BY purchase_id)a ON a.purchase_id=x.id
           LEFT JOIN (SELECT purchase_id,SUM(total_minor) returned FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' GROUP BY purchase_id)d ON d.purchase_id=x.id
-          WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND x.due_date BETWEEN current_date AND current_date+7),0)::text AS due_this_week_minor`,
-      [req.principal.organizationId],
+          WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND ($2::uuid IS NULL OR x.branch_id=$2) AND x.due_date BETWEEN current_date AND current_date+7),0)::text AS due_this_week_minor`,
+      [req.principal.organizationId,req.principal.branchId],
     )).rows[0];
   }
 
@@ -629,16 +630,16 @@ export class ProcurementController {
     const [bySupplier,byProduct,gstInput]=await Promise.all([
       query(`SELECT p.id AS supplier_id,p.name AS supplier,COUNT(x.id)::int AS purchase_count,COALESCE(SUM(x.total_minor),0)::text AS total_minor
         FROM finance.purchases x JOIN core.parties p ON p.organization_id=x.organization_id AND p.id=x.supplier_id
-        WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND x.purchase_date BETWEEN $2::date AND $3::date
-        GROUP BY p.id ORDER BY p.name`,[org,start,end]),
+        WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND x.purchase_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR x.branch_id=$4)
+        GROUP BY p.id ORDER BY p.name`,[org,start,end,req.principal.branchId]),
       query(`SELECT pr.id AS product_id,pr.sku,pr.name,SUM(l.quantity)::int AS quantity,COALESCE(SUM(l.line_total_minor),0)::text AS total_minor
         FROM finance.purchase_lines l JOIN finance.purchases x ON x.organization_id=l.organization_id AND x.id=l.purchase_id
         JOIN inventory.products pr ON pr.organization_id=l.organization_id AND pr.id=l.product_id
-        WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND x.purchase_date BETWEEN $2::date AND $3::date
-        GROUP BY pr.id ORDER BY pr.name`,[org,start,end]),
+        WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND x.purchase_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR x.branch_id=$4)
+        GROUP BY pr.id ORDER BY pr.name`,[org,start,end,req.principal.branchId]),
       query(`SELECT COALESCE(SUM(cgst_minor),0)::text AS cgst_minor,COALESCE(SUM(sgst_minor),0)::text AS sgst_minor,
         COALESCE(SUM(igst_minor),0)::text AS igst_minor,COALESCE(SUM(taxable_minor),0)::text AS taxable_minor
-        FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') AND purchase_date BETWEEN $2::date AND $3::date`,[org,start,end]),
+        FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') AND purchase_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR branch_id=$4)`,[org,start,end,req.principal.branchId]),
     ]);
     return {from:start,to:end,bySupplier:bySupplier.rows,byProduct:byProduct.rows,gstInput:gstInput.rows[0]};
   }

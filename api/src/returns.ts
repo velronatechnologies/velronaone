@@ -4,6 +4,7 @@ import { AuthedRequest, AuthGuard } from "./auth";
 import { query, transaction } from "./db";
 import { calculateGstInvoice } from "./gst";
 import { currentStock, recordStockMovement } from "./stock";
+import { branchScope, selectedBranch } from "./branch-scope";
 
 type ReturnLineInput={invoiceLineId?:string;purchaseLineId?:string;productId?:string;quantity?:number;condition?:"resaleable"|"damaged"};
 const uuid=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -59,7 +60,7 @@ export class ReturnsController {
     if(status&&!new Set(["pending_approval","issued","cancelled"]).has(status))throw new BadRequestException("Invalid sales return status.");
     return (await query(`SELECT c.id,c.number,c.reason,c.return_reason,c.status,c.note_type,c.taxable_minor,c.cgst_minor,c.sgst_minor,c.igst_minor,c.total_minor,c.refunded_minor,c.issued_at,c.cancelled_at,c.invoice_id,c.customer_id,i.number invoice_number,i.currency,p.name customer
       FROM finance.credit_notes c JOIN core.parties p ON p.organization_id=c.organization_id AND p.id=c.customer_id LEFT JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id
-      WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR c.customer_id=$4) AND ($5::text IS NULL OR c.status=$5) ORDER BY c.issued_at DESC,c.number`,[req.principal.organizationId,start,end,customerId||null,status||null])).rows;
+      WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR c.customer_id=$4) AND ($5::text IS NULL OR c.status=$5) AND ${branchScope(req,"c",6)} ORDER BY c.issued_at DESC,c.number`,[req.principal.organizationId,start,end,customerId||null,status||null,selectedBranch(req)])).rows;
   }
 
   @Get("purchases")
@@ -68,7 +69,7 @@ export class ReturnsController {
     if(status&&!new Set(["pending_approval","issued","cancelled"]).has(status))throw new BadRequestException("Invalid purchase return status.");
     return (await query(`SELECT d.id,d.number,d.reason,d.status,d.taxable_minor,d.cgst_minor,d.sgst_minor,d.igst_minor,d.total_minor,d.refunded_minor,d.created_at,d.cancelled_at,d.purchase_id,d.supplier_id,d.supplier_invoice_number,p.number purchase_number,s.name supplier
       FROM finance.debit_notes d JOIN core.parties s ON s.organization_id=d.organization_id AND s.id=d.supplier_id JOIN finance.purchases p ON p.organization_id=d.organization_id AND p.id=d.purchase_id
-      WHERE d.organization_id=$1 AND d.created_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR d.supplier_id=$4) AND ($5::text IS NULL OR d.status=$5) ORDER BY d.created_at DESC,d.number`,[req.principal.organizationId,start,end,supplierId||null,status||null])).rows;
+      WHERE d.organization_id=$1 AND d.created_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR d.supplier_id=$4) AND ($5::text IS NULL OR d.status=$5) AND ${branchScope(req,"d",6)} ORDER BY d.created_at DESC,d.number`,[req.principal.organizationId,start,end,supplierId||null,status||null,selectedBranch(req)])).rows;
   }
 
   @Get("sales/:id")
@@ -96,7 +97,7 @@ export class ReturnsController {
       let invoice:any=null,customerId=body.customerId||"",currency="INR",supplyType:"intra_state"|"inter_state"="intra_state";
       const sourceRows:any[]=[];
       if(body.invoiceId){
-        invoice=(await client.query(`SELECT i.id,i.number,i.status,i.currency,i.customer_id,i.supply_type,i.branch_id FROM finance.invoices i WHERE i.organization_id=$1 AND i.id=$2 FOR UPDATE`,[org,body.invoiceId])).rows[0];
+        invoice=(await client.query(`SELECT i.id,i.number,i.status,i.currency,i.customer_id,i.supply_type,i.branch_id FROM finance.invoices i WHERE i.organization_id=$1 AND i.id=$2 AND ${branchScope(req,"i",3)} FOR UPDATE`,[org,body.invoiceId,selectedBranch(req)])).rows[0];
         if(!invoice||!['issued','paid'].includes(invoice.status))throw new ConflictException("Choose an issued invoice in this workspace.");
         if(body.customerId&&body.customerId!==invoice.customer_id)throw new ConflictException("The selected customer does not match this invoice.");
         customerId=invoice.customer_id;currency=invoice.currency.trim();supplyType=invoice.supply_type;
@@ -136,7 +137,7 @@ export class ReturnsController {
     if(!uuid(body.purchaseId)||!text(body.reason,500)||!Array.isArray(body.lines)||!body.lines.length||body.lines.length>100||body.lines.some(x=>!uuid(x.purchaseLineId)||!positiveInt(x.quantity)))throw new BadRequestException("Select a purchase, enter a reason and add valid return quantities.");
     const org=req.principal.organizationId;const output=await transaction(async client=>{
       const settings=(await client.query<{require_return_approval:boolean}>("SELECT require_return_approval FROM core.organizations WHERE id=$1 FOR UPDATE",[org])).rows[0];
-      const purchase=(await client.query("SELECT id,number,supplier_id,supplier_invoice_number,status,branch_id FROM finance.purchases WHERE organization_id=$1 AND id=$2 FOR UPDATE",[org,body.purchaseId])).rows[0] as any;
+      const purchase=(await client.query(`SELECT id,number,supplier_id,supplier_invoice_number,status,branch_id FROM finance.purchases p WHERE p.organization_id=$1 AND p.id=$2 AND ${branchScope(req,"p",3)} FOR UPDATE`,[org,body.purchaseId,selectedBranch(req)])).rows[0] as any;
       if(!purchase||!['confirmed','posted'].includes(purchase.status))throw new ConflictException("Choose a confirmed purchase in this workspace.");
       const ids=[...new Set(body.lines!.map(x=>x.purchaseLineId))];if(ids.length!==body.lines!.length)throw new BadRequestException("Each purchase line can appear once per return.");
       const found=await client.query("SELECT id,product_id,description,hsn_code,quantity,gst_rate_bps,taxable_minor,cgst_minor,sgst_minor,igst_minor FROM finance.purchase_lines WHERE organization_id=$1 AND purchase_id=$2 AND id=ANY($3::uuid[]) ORDER BY id FOR UPDATE",[org,purchase.id,ids]);
@@ -220,14 +221,14 @@ export class ReturnsController {
 
   @Get("report")
   async report(@Req() req:AuthedRequest,@Query("from") from?:string,@Query("to") to?:string){
-    const [start,end]=checkRange(from,to),org=req.principal.organizationId;const [sales,purchases,reason,customer,product,supplier,supplierProduct]=await Promise.all([
-      query("SELECT COALESCE(SUM(total_minor),0)::text total_minor,COUNT(*)::int count FROM finance.credit_notes WHERE organization_id=$1 AND note_type='sales_return' AND status='issued' AND issued_at::date BETWEEN $2::date AND $3::date",[org,start,end]),
-      query("SELECT COALESCE(SUM(total_minor),0)::text total_minor,COUNT(*)::int count FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' AND created_at::date BETWEEN $2::date AND $3::date",[org,start,end]),
-      query("SELECT return_reason reason,COUNT(*)::int count,SUM(c.total_minor)::text total_minor FROM finance.credit_notes c WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date GROUP BY return_reason ORDER BY SUM(c.total_minor) DESC",[org,start,end]),
-      query("SELECT p.id customer_id,p.name customer,SUM(c.total_minor)::text total_minor,COUNT(*)::int count FROM finance.credit_notes c JOIN core.parties p ON p.organization_id=c.organization_id AND p.id=c.customer_id WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date GROUP BY p.id,p.name ORDER BY SUM(c.total_minor) DESC",[org,start,end]),
-      query("SELECT l.product_id,COALESCE(p.name,l.description) product,COALESCE(p.sku,'—') sku,SUM(l.quantity)::int quantity,SUM(l.total_minor)::text total_minor FROM finance.credit_note_lines l JOIN finance.credit_notes c ON c.organization_id=l.organization_id AND c.id=l.credit_note_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date GROUP BY l.product_id,p.name,p.sku,l.description ORDER BY SUM(l.total_minor) DESC",[org,start,end]),
-      query("SELECT s.id supplier_id,s.name supplier,SUM(d.total_minor)::text total_minor,COUNT(*)::int count FROM finance.debit_notes d JOIN core.parties s ON s.organization_id=d.organization_id AND s.id=d.supplier_id WHERE d.organization_id=$1 AND d.status='issued' AND d.created_at::date BETWEEN $2::date AND $3::date GROUP BY s.id,s.name ORDER BY SUM(d.total_minor) DESC",[org,start,end]),
-      query("SELECT l.product_id,COALESCE(p.name,l.description) product,COALESCE(p.sku,'—') sku,SUM(l.quantity)::int quantity,SUM(l.total_minor)::text total_minor FROM finance.debit_note_lines l JOIN finance.debit_notes d ON d.organization_id=l.organization_id AND d.id=l.debit_note_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id WHERE d.organization_id=$1 AND d.status='issued' AND d.created_at::date BETWEEN $2::date AND $3::date GROUP BY l.product_id,p.name,p.sku,l.description ORDER BY SUM(l.total_minor) DESC",[org,start,end]),
+    const [start,end]=checkRange(from,to),org=req.principal.organizationId,branch=selectedBranch(req);const values=[org,start,end,branch];const [sales,purchases,reason,customer,product,supplier,supplierProduct]=await Promise.all([
+      query(`SELECT COALESCE(SUM(c.total_minor),0)::text total_minor,COUNT(*)::int count FROM finance.credit_notes c WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"c",4)}`,values),
+      query(`SELECT COALESCE(SUM(d.total_minor),0)::text total_minor,COUNT(*)::int count FROM finance.debit_notes d WHERE d.organization_id=$1 AND d.status='issued' AND d.created_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"d",4)}`,values),
+      query(`SELECT c.return_reason reason,COUNT(*)::int count,SUM(c.total_minor)::text total_minor FROM finance.credit_notes c WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"c",4)} GROUP BY c.return_reason ORDER BY SUM(c.total_minor) DESC`,values),
+      query(`SELECT p.id customer_id,p.name customer,SUM(c.total_minor)::text total_minor,COUNT(*)::int count FROM finance.credit_notes c JOIN core.parties p ON p.organization_id=c.organization_id AND p.id=c.customer_id WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"c",4)} GROUP BY p.id,p.name ORDER BY SUM(c.total_minor) DESC`,values),
+      query(`SELECT l.product_id,COALESCE(p.name,l.description) product,COALESCE(p.sku,'—') sku,SUM(l.quantity)::int quantity,SUM(l.total_minor)::text total_minor FROM finance.credit_note_lines l JOIN finance.credit_notes c ON c.organization_id=l.organization_id AND c.id=l.credit_note_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id WHERE c.organization_id=$1 AND c.note_type='sales_return' AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"c",4)} GROUP BY l.product_id,p.name,p.sku,l.description ORDER BY SUM(l.total_minor) DESC`,values),
+      query(`SELECT s.id supplier_id,s.name supplier,SUM(d.total_minor)::text total_minor,COUNT(*)::int count FROM finance.debit_notes d JOIN core.parties s ON s.organization_id=d.organization_id AND s.id=d.supplier_id WHERE d.organization_id=$1 AND d.status='issued' AND d.created_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"d",4)} GROUP BY s.id,s.name ORDER BY SUM(d.total_minor) DESC`,values),
+      query(`SELECT l.product_id,COALESCE(p.name,l.description) product,COALESCE(p.sku,'—') sku,SUM(l.quantity)::int quantity,SUM(l.total_minor)::text total_minor FROM finance.debit_note_lines l JOIN finance.debit_notes d ON d.organization_id=l.organization_id AND d.id=l.debit_note_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id WHERE d.organization_id=$1 AND d.status='issued' AND d.created_at::date BETWEEN $2::date AND $3::date AND ${branchScope(req,"d",4)} GROUP BY l.product_id,p.name,p.sku,l.description ORDER BY SUM(l.total_minor) DESC`,values),
     ]);return {from:start,to:end,sales:sales.rows[0],purchases:purchases.rows[0],byReason:reason.rows,byCustomer:customer.rows,salesByProduct:product.rows,purchasesBySupplier:supplier.rows,purchasesByProduct:supplierProduct.rows};
   }
 }
