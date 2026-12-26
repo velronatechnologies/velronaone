@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import PosView from "./pos";
+import MoneyView from "./money";
 import { Button, SidebarItem } from "./ui";
 
 declare global {
@@ -259,6 +260,7 @@ type CoreReport = {profit?:{currency:string;sales_minor:string;cost_minor:string
 type ReportBundle = Record<string, any>;
 type ImportField = { key:string; label:string; required?:boolean; aliases:string[]; instruction:string };
 type ImportHistory = {id:string;import_type:string;file_name:string;duplicate_mode:string;total_rows:number;success_count:number;skipped_count:number;error_count:number;created_at:string;imported_by:string|null};
+type MoneySummary = {cash_minor:string;bank_minor:string;upi_minor:string;expenses_month_minor:string;net_cash_flow_month_minor:string};
 type ImportValidationRow = {row:number;status:"insert"|"update"|"skip"|"error";message:string};
 const importFields:Record<string,ImportField[]> = {
   products:[
@@ -319,6 +321,7 @@ type Tab =
   | "pos"
   | "reminders"
   | "reports"
+  | "money"
   | "whatsapp"
   | "platform";
 const moduleTabs: { key: Tab; label: string }[] = [
@@ -340,6 +343,7 @@ const moduleTabs: { key: Tab; label: string }[] = [
   { key: "pos", label: "Barcode & POS" },
   { key: "reminders", label: "Payment reminders" },
   { key: "reports", label: "GST reports" },
+  { key: "money", label: "Expenses & day book" },
   { key: "whatsapp", label: "WhatsApp setup" },
 ];
 const navGroups: { label: string; items: Tab[] }[] = [
@@ -350,7 +354,7 @@ const navGroups: { label: string; items: Tab[] }[] = [
   },
   { label: "INVENTORY", items: ["inventory"] },
   { label: "PURCHASING", items: ["purchases", "suppliers"] },
-  { label: "FINANCE", items: ["receivables", "accounts", "reports", "core-reports"] },
+  { label: "FINANCE", items: ["receivables", "accounts", "reports", "core-reports", "money"] },
   { label: "WORKSPACE", items: ["imports", "team"] },
   { label: "INTEGRATIONS", items: ["whatsapp"] },
 ];
@@ -711,6 +715,7 @@ export default function Home() {
   const [collectionTo,setCollectionTo]=useState("");
   const [collectionMode,setCollectionMode]=useState("");
   const [dashboardSummary, setDashboardSummary] = useState<DashboardSummary>({ receivable: [], payable: [], todays_collection: [],overdue_amount:"0",due_today:"0",collected_month:"0",top_customers:[],recent_payments:[] });
+  const [moneySummary,setMoneySummary]=useState<MoneySummary|null>(null);
   const [supplierLedger, setSupplierLedger] = useState<SupplierLedger | null>(null);
   const [customerLedger, setCustomerLedger] = useState<CustomerLedger | null>(null);
   const [selectedSupplierId, setSelectedSupplierId] = useState("");
@@ -871,6 +876,7 @@ export default function Home() {
       nextCustomerReceipts,
       nextOutstandingRows,
       nextDashboardSummary,
+      nextMoneySummary,
       nextCustomerBalances,
       nextCollectionReport,
       nextCreditControl,
@@ -900,6 +906,7 @@ export default function Home() {
       api<Record<string, unknown>[]>("/finance/customer-receipts").catch(()=>[]),
       api<OutstandingRow[]>("/finance/reports/outstanding").catch(()=>[]),
       api<DashboardSummary>("/finance/dashboard/summary").catch(()=>({receivable:[],payable:[],todays_collection:[],overdue_amount:"0",due_today:"0",collected_month:"0",top_customers:[],recent_payments:[]})),
+      api<MoneySummary>("/money/summary").catch(()=>null),
       api<CustomerBalanceRow[]>("/finance/reports/customer-outstanding").catch(()=>[]),
       api<{rows:Record<string,unknown>[];by_mode:Record<string,number>;total_minor:number}>("/finance/reports/collections").catch(()=>({rows:[],by_mode:{},total_minor:0})),
       api<{block_credit_over_limit:boolean}>("/finance/credit-control").catch(()=>({block_credit_over_limit:false})),
@@ -943,6 +950,7 @@ export default function Home() {
     setCustomerReceipts(nextCustomerReceipts);
     setOutstandingRows(nextOutstandingRows);
     setDashboardSummary(nextDashboardSummary);
+    setMoneySummary(nextMoneySummary);
     setCustomerBalances(nextCustomerBalances);
     setCollectionReport(nextCollectionReport);
     setCreditBlock(nextCreditControl.block_credit_over_limit);
@@ -2276,6 +2284,7 @@ export default function Home() {
     if(item.key==="imports")return roleIn("owner","admin");
     if(item.key==="team")return roleIn("owner","admin");
     if(item.key==="core-reports"||item.key==="reports"||item.key==="accounts")return roleIn("owner","admin","manager","accountant");
+    if(item.key==="money")return roleIn("owner","admin","manager","accountant");
     if(item.key==="whatsapp")return roleIn("owner","admin");
     return true;
   });
@@ -2715,6 +2724,7 @@ export default function Home() {
                   <Metric label="Sales" value={reportBundle.dashboard.sales?.map((x:any)=>money(x.total_minor,x.currency)).join(" · ")||money(0,"INR")} hint="Issued invoices · excluding cancelled"/><Metric label="Collections" value={reportBundle.dashboard.collections?.map((x:any)=>money(x.total_minor,x.currency)).join(" · ")||money(0,"INR")} hint="Received in selected period"/><Metric label="Purchases" value={reportBundle.dashboard.purchases?.map((x:any)=>money(x.total_minor,x.currency)).join(" · ")||money(0,"INR")} hint="Confirmed purchases"/><Metric label="Sales returns" value={money(reportBundle.dashboard.returns?.sales?.total_minor||0,"INR")} hint="Credit notes issued in selected period"/><Metric label="Purchase returns" value={money(reportBundle.dashboard.returns?.purchases?.total_minor||0,"INR")} hint="Debit notes issued in selected period"/><Metric label="Supplier payments" value={reportBundle.dashboard.supplier_payments?.map((x:any)=>money(x.total_minor,x.currency)).join(" · ")||money(0,"INR")} hint="Paid in selected period"/><Metric label="Total receivable" value={money(reportBundle.dashboard.receivable?.total_minor||0,"INR")} hint={`Overdue ${money(reportBundle.dashboard.receivable?.overdue_minor||0,"INR")} · Due today ${money(reportBundle.dashboard.receivable?.due_today_minor||0,"INR")}`}/><Metric label="Payable" value={money(reportBundle.dashboard.payable?.total_minor||0,"INR")} hint={`Due this week ${money(reportBundle.dashboard.payable?.due_this_week_minor||0,"INR")}`}/><Metric label="Stock value at cost" value={permissions.canViewCost?money(reportBundle.dashboard.stock?.stock_value_cost_minor||0,"INR"):"Restricted"} hint="Current stock at cost"/><Metric label="Low stock" value={String(reportBundle.dashboard.stock?.low_stock_count||0)} hint="At or below reorder point"/><Metric label="Out of stock" value={String(reportBundle.dashboard.stock?.out_of_stock_count||0)} hint="No stock available"/>{permissions.canViewCost&&reportBundle.dashboard.profit&&<Metric label="Gross profit" value={reportBundle.dashboard.profit.map((x:any)=>money(x.profit_minor,x.currency)).join(" · ")||money(0,"INR")} hint="Sales excluding GST less cost estimate"/>}
                 </div>:<p className="muted">Loading the selected period snapshot…</p>}
                 {commercialSummary&&<div className="stats-grid commercial-kpis"><Metric label="Quotations sent this month" value={String(commercialSummary.quotationsSentThisMonth?.count||0)} hint={money(commercialSummary.quotationsSentThisMonth?.total_minor||0,"INR")}/><Metric label="Pending sales orders" value={money(commercialSummary.pendingOrderValue?.pending_minor||0,"INR")} hint="Value not yet invoiced"/><Metric label="Delivery due this week" value={String(commercialSummary.dueThisWeek?.count||0)} hint={money(commercialSummary.dueThisWeek?.total_minor||0,"INR")}/></div>}
+                {moneySummary&&<div className="stats-grid money-dashboard-kpis"><Metric label="Cash in hand" value={money(moneySummary.cash_minor,"INR")} hint="Current cash account balance"/><Metric label="Bank balance" value={money(moneySummary.bank_minor,"INR")} hint="Current bank account balance"/><Metric label="Expenses this month" value={money(moneySummary.expenses_month_minor,"INR")} hint="Recorded business expenses"/><Metric label="Net cash flow this month" value={money(moneySummary.net_cash_flow_month_minor,"INR")} hint="Money in less money out"/></div>}
               </section>}
               <div className="dashboard-mid">
                 <section className="panel usage-panel">
@@ -3528,6 +3538,13 @@ export default function Home() {
               </div>
             </>
           )}
+          {tab === "money" && <MoneyView api={api} role={permissions.role} canViewProfit={permissions.canViewCost} onNotice={setMessage} onOpenSource={(type,id)=>{
+            if(type==="invoice"){void api<any>(`/finance/invoices/${id}`).then(setSelected).then(()=>setTab("invoices")).catch(error=>setMessage(error instanceof Error?error.message:"Invoice could not be opened."));return;}
+            if(type==="supplier"){setSelectedSupplierId(id);setTab("suppliers");return;}
+            if(type==="credit_note"||type==="debit_note"){setTab("returns");return;}
+            if(type==="customer_receipt"){setSelectedCustomerId(id);setTab("receivables");return;}
+            if(type==="expense"||type==="account_opening"||type==="cash_verification"){setTab("money");return;}
+          }} />}
           {tab === "inventory" && (
             <>
               <div className="stats-grid inventory-stats">
@@ -5604,6 +5621,12 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <path d="M4 20V5M4 20h17" />
         <path d="m7 15 4-4 3 2 5-6" />
+      </>
+    ),
+    money: (
+      <>
+        <rect x="3" y="4" width="18" height="16" rx="2" />
+        <path d="M7 8h10M7 12h5M7 16h2M16 14v4M14 16h4" />
       </>
     ),
     whatsapp: (

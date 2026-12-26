@@ -9,16 +9,18 @@ export type Permission =
   | "quotation.create" | "quotation.edit" | "quotation.convert" | "sales_order.view" | "sales_order.create" | "sales_order.edit" | "sales_order.cancel" | "sales_order.invoice" | "sales_order.override_stock" | "sales_order.override_qty" | "sales_order.change_rate"
   | "pos.use" | "pos.hold" | "pos.discount.override" | "pos.credit_sale" | "pos.reprint" | "pos.dayclose.all"
   | "reports.sales" | "reports.profit" | "reports.gst" | "reports.export"
-  | "settings.users" | "settings.workspace" | "settings.import" | "settings.backup" | "records.delete";
+  | "settings.users" | "settings.workspace" | "settings.import" | "settings.backup" | "records.delete"
+  | "money.accounts.view" | "money.accounts.manage" | "money.transfer" | "money.verify"
+  | "expenses.view" | "expenses.create" | "expenses.edit" | "expenses.delete";
 
-const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete"];
+const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete","money.accounts.view","money.accounts.manage","money.transfer","money.verify","expenses.view","expenses.create","expenses.edit","expenses.delete"];
 const base: Record<string, Permission[]> = {
   owner: all,
   admin: all,
-  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.gst","reports.export"],
+  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.gst","reports.export","money.accounts.view","money.transfer","money.verify","expenses.view","expenses.create","expenses.edit"],
   cashier: ["billing.view","billing.create","billing.payment","billing.outstanding","inventory.view","returns.sales.create","returns.purchase.create","quotation.create","sales_order.view","sales_order.invoice","pos.use","pos.hold","pos.reprint"],
   inventory_staff: ["inventory.view","inventory.product.manage","inventory.adjust"],
-  accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","sales_order.view","reports.sales","reports.profit","reports.gst","reports.export"],
+  accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","sales_order.view","reports.sales","reports.profit","reports.gst","reports.export","money.accounts.view","expenses.view"],
   viewer: ["billing.view","billing.outstanding","inventory.view","purchase.view","purchase.payable","sales_order.view","reports.sales"],
 };
 
@@ -59,6 +61,20 @@ export function permissionFor(method: string, rawPath: string): Permission | nul
   if (/^\/pos\/bills\/[^/]+$/.test(path)) return method === "GET" ? "pos.reprint" : "pos.hold";
   if (path === "/pos/bills/recent") return "pos.use";
   if (path === "/pos/day-close") return "pos.use";
+  if (path === "/money/accounts") return method === "GET" ? "money.accounts.view" : "money.accounts.manage";
+  if (/^\/money\/accounts\/[^/]+\/statement$/.test(path) || path === "/money/day-book" || path === "/money/summary") return "money.accounts.view";
+  if (path === "/money/categories") return method === "GET" ? "expenses.view" : "money.accounts.manage";
+  if (path === "/money/transfers") return "money.transfer";
+  if (path === "/money/capital") return "money.accounts.manage";
+  if (path === "/money/cash-verifications") return "money.verify";
+  if (path === "/money/pnl") return "reports.profit";
+  if (path === "/money/expense-report") return "reports.sales";
+  if (path === "/money/gst-expenses") return "reports.gst";
+  if (path === "/money/recurring") return method === "GET" ? "expenses.view" : "expenses.create";
+  if (/^\/money\/recurring\/[^/]+\/generate$/.test(path)) return "expenses.create";
+  if (/^\/money\/recurring\/[^/]+$/.test(path)) return "money.accounts.manage";
+  if (path === "/expenses") return method === "GET" ? "expenses.view" : "expenses.create";
+  if (/^\/expenses\/[^/]+$/.test(path)) return method === "DELETE" ? "expenses.delete" : "expenses.edit";
   if (path === "/returns/sales") return method === "GET" ? "billing.view" : "returns.sales.create";
   if (path === "/returns/purchases") return method === "GET" ? "purchase.view" : "returns.purchase.create";
   if (path === "/returns/report") return "reports.sales";
