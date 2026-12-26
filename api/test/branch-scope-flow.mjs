@@ -18,6 +18,7 @@ async function totals(branch){const r=await request(`/reports/sales-register?fro
 assert.equal(await totals(main.id),mainInvoice.totalMinor,'Main branch sales register must exclude Branch B');
 assert.equal(await totals(branchB.id),bInvoice.totalMinor,'Branch B sales register must be isolated');
 assert.equal(await totals('all'),mainInvoice.totalMinor+bInvoice.totalMinor,'All-branch sales must reconcile to branch totals');
+const dashboardAll=await request('/reports/owner-dashboard?from=2020-01-01&to=2035-12-31','GET',undefined,owner,'all');assert.equal(dashboardAll.status,200,JSON.stringify(dashboardAll.data));assert.equal(dashboardAll.data.sales.reduce((sum,x)=>sum+Number(x.total_minor),0),mainInvoice.totalMinor+bInvoice.totalMinor,'All-branch dashboard sales must reconcile');
 for(const path of ['/finance/invoices','/reports/gst-summary?from=2020-01-01&to=2035-12-31','/reports/money?from=2020-01-01&to=2035-12-31','/finance/reports/core?from=2020-01-01&to=2035-12-31','/finance/reports/gst?from=2020-01-01&to=2035-12-31']){
   const mainRead=await request(path,'GET',undefined,owner,main.id);assert.equal(mainRead.status,200,`${path}: ${JSON.stringify(mainRead.data)}`);
   assert.equal(JSON.stringify(mainRead.data).includes(`BRANCHB-${code}`),false,`${path} leaked Branch B invoice number`);
@@ -32,7 +33,10 @@ for(const path of ['/finance/invoices','/reports/sales-register?from=2020-01-01&
   assert.equal((await request(path,'GET',undefined,accepted.data.token,branchB.id)).status,403,`${path} must reject an unassigned branch`);
   assert.equal((await request(path,'GET',undefined,accepted.data.token,'all')).status,403,`${path} must reject all-branch request for Accountant`);
 }
+assert.equal((await request('/reports/owner-dashboard?from=2020-01-01&to=2035-12-31','GET',undefined,accepted.data.token)).status,403,'Main-only Accountant must not receive consolidated owner dashboard');
+assert.equal((await request('/reports/owner-dashboard?from=2020-01-01&to=2035-12-31','GET',undefined,accepted.data.token,branchB.id)).status,403,'Main-only Accountant must not request Branch B dashboard');
+assert.equal((await request('/reports/owner-dashboard?from=2020-01-01&to=2035-12-31','GET',undefined,accepted.data.token,'all')).status,403,'Main-only Accountant must not request all-branch dashboard');
 assert.ok([403,404].includes((await request(`/finance/invoices/${bInvoice.id}`,'GET',undefined,accepted.data.token)).status),'Cross-branch invoice ID must not be readable');
 const second=await request('/auth/register','POST',{organizationName:`Branch QA other ${code}`,email:`branch-other-${code}@example.test`,password:'test-password-123456',gstNotRegistered:true,countryCode:'IN',addressLine1:'2 QA Road',city:'Pune',state:'Maharashtra',postalCode:'411001'});assert.equal(second.status,201);
 assert.equal((await request(`/finance/invoices/${mainInvoice.id}`,'GET',undefined,second.data.token)).status,404,'Cross-workspace invoice ID must not be readable');
-console.log(`PASS: branch scope for invoice lists and five report routes; selected branch totals reconcile; restricted Accountant requests for Branch B/all are blocked. TEST workspace ${code} remains in disposable DB only.`);
+console.log(`PASS: branch scope for invoice lists and five report routes; owner dashboard is blocked for branch-restricted roles and all-branch totals reconcile; restricted Accountant requests for Branch B/all are blocked. TEST workspace ${code} remains in disposable DB only.`);

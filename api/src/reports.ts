@@ -19,6 +19,12 @@ const orgOf = (req: AuthedRequest) => req.principal.organizationId;
 export class ReportsController {
   @Get("owner-dashboard")
   async ownerDashboard(@Req() req: AuthedRequest, @Query("from") from?: string, @Query("to") to?: string) {
+    // This legacy dashboard query aggregates across several transaction tables.
+    // Until every subquery is branch-scoped, fail closed for branch-restricted
+    // members instead of returning a consolidated figure that can expose other
+    // branches. All-branch users are explicitly authorized by AuthGuard.
+    if (!req.principal.allBranches && !["owner", "admin", "manager"].includes(req.principal.role))
+      throw new ForbiddenException("Owner dashboard is not available to branch-restricted roles until all dashboard aggregates can be filtered by branch.");
     const [start, end] = dateRange(from, to), org = orgOf(req), canCost = req.principal.canViewCost;
     const [sales, collections, purchases, supplierPayments, receivable, payable, stock, trend, categories, products, productsByValue, customers, topOutstanding, lowStock, overdue, dueToday, supplierDue, activity, salesReturns, purchaseReturns] = await Promise.all([
       query(`SELECT x.currency,SUM(x.total_minor)::text total_minor,SUM(x.taxable_minor)::text taxable_minor,SUM(x.invoice_count)::int invoice_count FROM (SELECT currency,total_minor,taxable_minor,1::int invoice_count FROM finance.invoices WHERE organization_id=$1 AND status IN ('issued','paid') AND issued_at::date BETWEEN $2::date AND $3::date UNION ALL SELECT COALESCE(i.currency,'INR'),-c.total_minor,-c.taxable_minor,0::int FROM finance.credit_notes c LEFT JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date) x GROUP BY x.currency ORDER BY x.currency`, [org,start,end]),
