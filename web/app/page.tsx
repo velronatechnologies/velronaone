@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import PosView from "./pos";
 
 declare global {
   interface Window {
@@ -42,6 +43,7 @@ type Account = { id: string; code: string; name: string; type: string };
 type InventoryProduct = {
   id: string;
   sku: string;
+  barcode: string;
   name: string;
   category: string | null;
   hsn_code: string | null;
@@ -260,6 +262,7 @@ type ImportValidationRow = {row:number;status:"insert"|"update"|"skip"|"error";m
 const importFields:Record<string,ImportField[]> = {
   products:[
     {key:"sku",label:"SKU",required:true,aliases:["sku","product code","item code"],instruction:"Unique product code; letters, numbers, dot, dash, slash and underscore."},
+    {key:"barcode",label:"Barcode",aliases:["barcode","ean","upc","barcode number"],instruction:"Optional EAN / UPC / Code128 text. A unique workspace code is generated when blank."},
     {key:"name",label:"Product name",required:true,aliases:["name","product name","item name"],instruction:"Product or service name."},
     {key:"category",label:"Category",aliases:["category"],instruction:"Optional grouping label."},
     {key:"unit",label:"Unit",aliases:["unit","uom"],instruction:"Defaults to pcs when blank."},
@@ -312,6 +315,7 @@ type Tab =
   | "credit-notes"
   | "returns"
   | "commercial-docs"
+  | "pos"
   | "reminders"
   | "reports"
   | "whatsapp"
@@ -332,6 +336,7 @@ const moduleTabs: { key: Tab; label: string }[] = [
   { key: "credit-notes", label: "Credit notes" },
   { key: "returns", label: "Sales & purchase returns" },
   { key: "commercial-docs", label: "Quotations & orders" },
+  { key: "pos", label: "Barcode & POS" },
   { key: "reminders", label: "Payment reminders" },
   { key: "reports", label: "GST reports" },
   { key: "whatsapp", label: "WhatsApp setup" },
@@ -340,7 +345,7 @@ const navGroups: { label: string; items: Tab[] }[] = [
   { label: "OVERVIEW", items: ["overview"] },
   {
     label: "SALES",
-    items: ["invoices", "customers", "recurring", "credit-notes", "returns", "commercial-docs", "reminders"],
+    items: ["invoices", "customers", "recurring", "credit-notes", "returns", "commercial-docs", "pos", "reminders"],
   },
   { label: "INVENTORY", items: ["inventory"] },
   { label: "PURCHASING", items: ["purchases", "suppliers"] },
@@ -1086,11 +1091,11 @@ export default function Home() {
   async function previewSpreadsheet(){setImportWorking(true);try{const result=await api<{total:number;validCount:number;skippedCount:number;errorCount:number;rows:ImportValidationRow[]}>(`/imports/${importType}/preview`,"POST",{rows:rowsForImport(),duplicateMode});setImportPreview(result);setImportResult(null);}catch(error){setMessage(error instanceof Error?error.message:"Could not validate this spreadsheet.");}finally{setImportWorking(false);}}
   async function confirmSpreadsheet(){setImportWorking(true);try{const result=await api<{id:string;imported:number;skipped:number;errorCount:number;total:number;errors:{row:number;status:"error"|"skipped";message:string}[]}>(`/imports/${importType}`,"POST",{rows:rowsForImport(),duplicateMode,fileName:importFileName});setImportResult(result);setImportPreview(null);await refresh();setMessage(`Import finished: ${result.imported} imported, ${result.skipped} skipped, ${result.errorCount} errors.`);}catch(error){setMessage(error instanceof Error?error.message:"Import failed; no rows were saved.");}finally{setImportWorking(false);}}
   async function downloadImportErrors(id:string,knownErrors?:{row:number;status:"error"|"skipped";message:string}[]){try{const XLSX=await import("xlsx");const errors=knownErrors??(await api<{errors:{row:number;status:"error"|"skipped";message:string}[]}>(`/imports/history/${id}/errors`)).errors;const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(errors.map(error=>({"Row number":error.row,Status:error.status,Reason:error.message}))),"Import errors");XLSX.writeFile(book,`velrona-import-errors-${id}.xlsx`);}catch(error){setMessage(error instanceof Error?error.message:"Could not download the error report.");}}
-  async function downloadWorkbook(kind:string){try{await api(`/exports/authorize?kind=${encodeURIComponent(kind)}`);}catch(error){setMessage(error instanceof Error?error.message:"You don't have permission to export this data.");return;}const XLSX=await import("xlsx");const products=inventoryProducts.map(p=>({SKU:p.sku,"Product name":p.name,Category:p.category||"",Unit:p.unit,"Selling price":Number(p.sale_price_minor)/100,...(permissions.canViewCost?{"Cost price":Number(p.cost_price_minor)/100}:{}),"Current stock":p.stock_on_hand,"Reorder point":p.reorder_level,"HSN code":p.hsn_code||"","GST %":Number(p.gst_rate_bps)/100}));const customers=parties.filter(p=>p.kind==="customer").map(p=>{const balance=customerBalances.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,"Total billed":Number(balance?.billed_minor||0)/100,"Total received":Number(balance?.received_minor||0)/100,Outstanding:Number(balance?.pending_minor||0)/100};});const suppliersExport=suppliers.map(p=>{const balance=supplierPayables.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,Payable:Number(balance?.pending_minor||p.pending_minor||0)/100};});const invoiceRows=invoices.filter(i=>(!exportFrom||(i.issued_at||i.created_at)>=exportFrom)&&(!exportTo||(i.issued_at||i.created_at).slice(0,10)<=exportTo)).map(i=>({Invoice:i.number,Customer:i.customer,Status:i.status,Date:i.issued_at||i.created_at,Currency:i.currency,Total:Number(i.total_minor)/100,Paid:Number(i.paid_minor)/100}));const purchaseRows=purchases.filter(p=>(!exportFrom||p.purchase_date>=exportFrom)&&(!exportTo||p.purchase_date<=exportTo)).map(p=>({Purchase:p.number,Supplier:p.supplier_name,Status:p.status,Date:p.purchase_date,Due:p.due_date,Currency:p.currency,Total:Number(p.total_minor)/100,Paid:Number(p.paid_minor)/100,Payment:p.payment_status}));const movementRows=inventoryMovements.map(m=>({Date:m.created_at,SKU:m.sku,Product:m.product_name,Type:m.movement_type,Change:m.quantity_delta,"Stock before":m.stock_before,"Stock after":m.stock_after,Reason:m.reason,"Reference type":m.reference_type,"Reference ID":m.reference_id}));const customerPaymentRows=customerReceipts.map(r=>({Receipt:r.receipt_number,Customer:r.customer_name,Date:r.received_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const supplierPaymentRows=supplierPayments.map(r=>({Supplier:r.supplier_name,Date:r.paid_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const outstanding=outstandingRows.map(r=>({Invoice:r.number,Customer:r.customer,Currency:r.currency,"Due date":r.due_at,Pending:Number(r.pending_minor)/100,Ageing:r.ageing_bucket}));const sheets:Record<string,Record<string,unknown>[]>=kind==="backup"?{Products:products,Customers:customers,Suppliers:suppliersExport,Invoices:invoiceRows,Purchases:purchaseRows,"Customer payments":customerPaymentRows,"Supplier payments":supplierPaymentRows,"Stock movements":movementRows}:{};let rows:Record<string,unknown>[]=[];
+  async function downloadWorkbook(kind:string){try{await api(`/exports/authorize?kind=${encodeURIComponent(kind)}`);}catch(error){setMessage(error instanceof Error?error.message:"You don't have permission to export this data.");return;}const XLSX=await import("xlsx");const products=inventoryProducts.map(p=>({SKU:p.sku,Barcode:p.barcode||"","Product name":p.name,Category:p.category||"",Unit:p.unit,"Selling price":Number(p.sale_price_minor)/100,...(permissions.canViewCost?{"Cost price":Number(p.cost_price_minor)/100}:{}),"Current stock":p.stock_on_hand,"Reorder point":p.reorder_level,"HSN code":p.hsn_code||"","GST %":Number(p.gst_rate_bps)/100}));const customers=parties.filter(p=>p.kind==="customer").map(p=>{const balance=customerBalances.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,"Total billed":Number(balance?.billed_minor||0)/100,"Total received":Number(balance?.received_minor||0)/100,Outstanding:Number(balance?.pending_minor||0)/100};});const suppliersExport=suppliers.map(p=>{const balance=supplierPayables.find(x=>x.id===p.id);return{Name:p.name,Phone:p.phone_e164||"",Email:p.email||"",GSTIN:p.gstin||"",Address:p.address_line1||"",State:p.state||"","Opening balance":Number(p.opening_balance_minor||0)/100,Payable:Number(balance?.pending_minor||p.pending_minor||0)/100};});const invoiceRows=invoices.filter(i=>(!exportFrom||(i.issued_at||i.created_at)>=exportFrom)&&(!exportTo||(i.issued_at||i.created_at).slice(0,10)<=exportTo)).map(i=>({Invoice:i.number,Customer:i.customer,Status:i.status,Date:i.issued_at||i.created_at,Currency:i.currency,Total:Number(i.total_minor)/100,Paid:Number(i.paid_minor)/100}));const purchaseRows=purchases.filter(p=>(!exportFrom||p.purchase_date>=exportFrom)&&(!exportTo||p.purchase_date<=exportTo)).map(p=>({Purchase:p.number,Supplier:p.supplier_name,Status:p.status,Date:p.purchase_date,Due:p.due_date,Currency:p.currency,Total:Number(p.total_minor)/100,Paid:Number(p.paid_minor)/100,Payment:p.payment_status}));const movementRows=inventoryMovements.map(m=>({Date:m.created_at,SKU:m.sku,Product:m.product_name,Type:m.movement_type,Change:m.quantity_delta,"Stock before":m.stock_before,"Stock after":m.stock_after,Reason:m.reason,"Reference type":m.reference_type,"Reference ID":m.reference_id}));const customerPaymentRows=customerReceipts.map(r=>({Receipt:r.receipt_number,Customer:r.customer_name,Date:r.received_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const supplierPaymentRows=supplierPayments.map(r=>({Supplier:r.supplier_name,Date:r.paid_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Reference:r.reference}));const outstanding=outstandingRows.map(r=>({Invoice:r.number,Customer:r.customer,Currency:r.currency,"Due date":r.due_at,Pending:Number(r.pending_minor)/100,Ageing:r.ageing_bucket}));const sheets:Record<string,Record<string,unknown>[]>=kind==="backup"?{Products:products,Customers:customers,Suppliers:suppliersExport,Invoices:invoiceRows,Purchases:purchaseRows,"Customer payments":customerPaymentRows,"Supplier payments":supplierPaymentRows,"Stock movements":movementRows}:{};let rows:Record<string,unknown>[]=[];
     if(kind!=="backup"){if(kind==="products"||kind==="stock")rows=products;if(kind==="customers")rows=customers;if(kind==="suppliers")rows=suppliersExport;if(kind==="sales"||kind==="invoices")rows=invoiceRows;if(kind==="purchases")rows=purchaseRows;if(kind==="stock-movements")rows=movementRows;if(kind==="outstanding")rows=outstanding;if(kind==="collections")rows=collectionReport.rows.map(r=>({Receipt:r.receipt_number,Customer:r.customer_name,Date:r.received_at,Mode:r.payment_mode,Amount:Number(r.amount_minor)/100,Allocated:Number(r.allocated_minor)/100,Advance:Number(r.advance_minor)/100,Reference:r.reference}));if(kind==="customer-payments")rows=customerPaymentRows;if(kind==="supplier-payments")rows=supplierPaymentRows;if(kind==="customer-ledger"&&customerLedger)rows=customerLedger.entries.map(r=>({Date:r.date,Entry:r.description,Debit:Number(r.debit_minor)/100,Credit:Number(r.credit_minor)/100,"Running balance":r.running_balance_minor/100}));sheets[kind]=rows;}
     const book=XLSX.utils.book_new();for(const [sheetName,sheetRows] of Object.entries(sheets))XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(sheetRows),sheetName.slice(0,31));XLSX.writeFile(book,`velrona-one-${kind}.xlsx`);const stamp=new Date().toISOString();setLastBackupAt(stamp);if(typeof window!=="undefined")localStorage.setItem(`velrona-one-last-export-${organization?.name||"workspace"}`,stamp);
   }
-  async function downloadTemplate(type:string){const XLSX=await import("xlsx");const fields=importFields[type]||importFields.products;const sample:Record<string,unknown>={};for(const field of fields){if(type==="products"){sample[field.label]=({SKU:"DEMO-001","Product name":"Sample product",Category:"General",Unit:"pcs","Selling price":100,"Cost price":60,"HSN code":"","GST %":18,"Reorder point":5,"Opening stock":25} as Record<string,unknown>)[field.label]??"";}else sample[field.label]=({"Customer name":"Sample customer","Supplier name":"Sample supplier",Phone:"+919876543210",Email:"sample@example.com",GSTIN:"",Address:"12 Sample Street",City:"Chennai",State:"Tamil Nadu","Postal code":"600001","Opening balance":0,"Credit days":15,"Credit limit":50000} as Record<string,unknown>)[field.label]??"";}const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([sample]),"Data");XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(fields.map(field=>({Column:field.label,Required:field.required?"Yes":"No",Instructions:field.instruction}))),"Instructions");XLSX.writeFile(book,`velrona-${type}-template.xlsx`);}
+  async function downloadTemplate(type:string){const XLSX=await import("xlsx");const fields=importFields[type]||importFields.products;const sample:Record<string,unknown>={};for(const field of fields){if(type==="products"){sample[field.label]=({SKU:"DEMO-001",Barcode:"","Product name":"Sample product",Category:"General",Unit:"pcs","Selling price":100,"Cost price":60,"HSN code":"","GST %":18,"Reorder point":5,"Opening stock":25} as Record<string,unknown>)[field.label]??"";}else sample[field.label]=({"Customer name":"Sample customer","Supplier name":"Sample supplier",Phone:"+919876543210",Email:"sample@example.com",GSTIN:"",Address:"12 Sample Street",City:"Chennai",State:"Tamil Nadu","Postal code":"600001","Opening balance":0,"Credit days":15,"Credit limit":50000} as Record<string,unknown>)[field.label]??"";}const book=XLSX.utils.book_new();XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([sample]),"Data");XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet(fields.map(field=>({Column:field.label,Required:field.required?"Yes":"No",Instructions:field.instruction}))),"Instructions");XLSX.writeFile(book,`velrona-${type}-template.xlsx`);}
   async function loadTeam(){const query=new URLSearchParams();if(auditUserFilter)query.set("userId",auditUserFilter);if(auditActionFilter)query.set("action",auditActionFilter);if(auditFromFilter)query.set("from",auditFromFilter);if(auditToFilter)query.set("to",auditToFilter);const [members,invites,audit]=await Promise.all([api<WorkspaceMember[]>("/workspace/members"),api<WorkspaceInvite[]>("/workspace/invites"),api<{id:string;action:string;entity_type:string;actor_email:string|null;created_at:string;details:Record<string,unknown>}[]>(`/workspace/audit${query.size?`?${query}`:""}`)]);setWorkspaceMembers(members);setWorkspaceInvites(invites);setAuditEntries(audit);}
   async function inviteWorkspaceUser(event:FormEvent<HTMLFormElement>){event.preventDefault();const data=new FormData(event.currentTarget);try{const result=await api<{inviteLink:string}>("/workspace/invites","POST",{email:field(data,"email")||undefined,phoneE164:field(data,"phoneE164")||undefined,role:field(data,"role")});setInviteLink(result.inviteLink);await loadTeam();setMessage("Invitation created. Share the one-time link with the invited person.");}catch(error){setMessage(error instanceof Error?error.message:"Could not create invitation.");}}
   async function addTeamMember(event:FormEvent<HTMLFormElement>){event.preventDefault();const data=new FormData(event.currentTarget);try{await api("/workspace/members","POST",{email:field(data,"email"),role:field(data,"role")});event.currentTarget.reset();await loadTeam();setMessage("Workspace member role saved.");}catch(error){setMessage(error instanceof Error?error.message:"Could not add this member.");}}
@@ -1304,6 +1309,7 @@ export default function Home() {
         throw new Error("Reorder point and opening stock must be whole numbers. GST must be between 0 and 100 with up to two decimals.");
       const productPayload = {
         sku: field(data, "sku").toUpperCase(),
+        barcode: field(data, "barcode") || undefined,
         name: field(data, "productName"),
         category: field(data, "category") || null,
         hsnCode: field(data, "hsnCode").toUpperCase() || null,
@@ -2245,6 +2251,7 @@ export default function Home() {
   // workspace, Billing and Inventory share the same navigation and records.
   const roleIn=(...roles:string[])=>roles.includes(permissions.role);
   const enabledModuleTabs = moduleTabs.filter((item)=>{
+    if(item.key==="pos")return roleIn("owner","admin","manager","cashier");
     if(["invoices","customers","credit-notes"].includes(item.key))return roleIn("owner","admin","manager","cashier","accountant","viewer");
     if(item.key==="returns")return roleIn("owner","admin","manager","cashier","accountant");
     if(item.key==="commercial-docs")return roleIn("owner","admin","manager","cashier","accountant","viewer");
@@ -2337,12 +2344,12 @@ export default function Home() {
           })),
         ...inventoryProducts
           .filter((product) =>
-            `${product.sku} ${product.name}`.toLowerCase().includes(globalTerm),
+            `${product.sku} ${product.barcode} ${product.name}`.toLowerCase().includes(globalTerm),
           )
           .slice(0, 3)
           .map((product) => ({
             type: "Product",
-            label: `${product.sku} · ${product.name}`,
+            label: `${product.sku} · ${product.barcode} · ${product.name}`,
             action: () => {
               setTab("inventory");
               setGlobalQuery("");
@@ -2386,7 +2393,7 @@ export default function Home() {
   const inventoryCategories = [...new Set(inventoryProducts.map((product) => product.category).filter((category): category is string => Boolean(category)))].sort((a, b) => a.localeCompare(b));
   const filteredInventoryProducts = inventoryProducts.filter((product) => {
     const term = productQuery.trim().toLowerCase();
-    return (!term || `${product.sku} ${product.name} ${product.category || ""}`.toLowerCase().includes(term)) &&
+    return (!term || `${product.sku} ${product.barcode} ${product.name} ${product.category || ""}`.toLowerCase().includes(term)) &&
       (!inventoryCategoryFilter || product.category === inventoryCategoryFilter) &&
       (!lowStockOnly || (product.is_active && product.stock_on_hand <= product.reorder_level));
   });
@@ -3012,7 +3019,7 @@ export default function Home() {
                                 .filter((product) => product.is_active)
                                 .map((product) => (
                                   <option key={product.id} value={product.id}>
-                                    {product.sku} · {product.name} · {product.stock_on_hand} {product.unit}
+                                    {product.sku} · {product.barcode} · {product.name} · {product.stock_on_hand} {product.unit}
                                   </option>
                                 ))}
                             </select>
@@ -3321,7 +3328,7 @@ export default function Home() {
                     <label>Payment due date<input name="dueDate" type="date" defaultValue={localDateKey()} required/></label>
                     <div className="full"><strong>Products and cost</strong></div>
                     {Array.from({length:purchaseLineCount},(_,index)=><div className="invoice-line-row full purchase-line-entry" key={index}>
-                      <label>Product<select name="purchaseProductId" required defaultValue=""><option value="" disabled>Select product</option>{inventoryProducts.filter((product)=>product.is_active).map((product)=><option key={product.id} value={product.id}>{product.sku} · {product.name} · stock {product.stock_on_hand} {product.unit}</option>)}</select></label>
+                      <label>Product<select name="purchaseProductId" required defaultValue=""><option value="" disabled>Select product</option>{inventoryProducts.filter((product)=>product.is_active).map((product)=><option key={product.id} value={product.id}>{product.sku} · {product.barcode} · {product.name} · stock {product.stock_on_hand} {product.unit}</option>)}</select></label>
                       <label>Quantity<input name="purchaseQuantity" type="number" min="1" step="1" defaultValue="1" required/></label>
                       <label>Rate (₹)<input name="purchaseRate" type="number" min="0" step="0.01" required/></label>
                       <label>Discount (₹)<input name="purchaseLineDiscount" type="number" min="0" step="0.01" defaultValue="0.00"/></label>
@@ -3563,7 +3570,7 @@ export default function Home() {
                           .filter((product) => product.is_active)
                           .map((product) => (
                             <option key={product.id} value={product.id}>
-                              {product.sku} · {product.name} ({product.stock_on_hand} {product.unit})
+                              {product.sku} · {product.barcode} · {product.name} ({product.stock_on_hand} {product.unit})
                             </option>
                           ))}
                       </select>
@@ -3624,6 +3631,7 @@ export default function Home() {
                   <thead>
                     <tr>
                       <th>SKU</th>
+                      <th>BARCODE</th>
                       <th>PRODUCT</th>
                       <th>CATEGORY</th>
                       <th>ON HAND · RESERVED · AVAILABLE</th>
@@ -3639,6 +3647,7 @@ export default function Home() {
                       return (
                         <tr key={product.id} className={`${lowStock ? "inventory-low-stock-row" : ""} ${product.stock_on_hand < 0 ? "inventory-negative-stock-row" : ""}`}>
                           <td><strong>{product.sku}</strong></td>
+                          <td>{product.barcode||"—"}</td>
                           <td>
                             <strong>{product.name}</strong>
                             <small>{product.unit}{product.hsn_code ? ` · HSN ${product.hsn_code}` : ""}{product.is_sample ? " · SAMPLE" : ""}</small>
@@ -3681,6 +3690,7 @@ export default function Home() {
                     <div className="modal-top"><div><p className="eyebrow">SHARED PRODUCT MASTER</p><h2>{productEditing ? "Edit product" : "Add a product"}</h2></div><button className="close" type="button" onClick={() => { setShowProductForm(false); setProductEditing(null); }}>×</button></div>
                     <form className="form-grid" key={productEditing?.id || "new-product"} onSubmit={createInventoryProduct}>
                       <label>SKU<input name="sku" defaultValue={productEditing?.sku || ""} placeholder="SKU-001" required maxLength={60} /></label>
+                      <label>Barcode<input name="barcode" defaultValue={productEditing?.barcode || ""} placeholder="Auto-generated if blank" maxLength={80} /></label>
                       <label>Product name<input name="productName" defaultValue={productEditing?.name || ""} placeholder="Product name" required maxLength={160} /></label>
                       <label>Category<input name="category" defaultValue={productEditing?.category || ""} placeholder="Office supplies" maxLength={100} /></label>
                       <label>Unit<input name="unit" defaultValue={productEditing?.unit || "pcs"} placeholder="pcs, kg, box" required maxLength={20} /></label>
@@ -4014,6 +4024,7 @@ export default function Home() {
             </>
           )}
           {tab === "commercial-docs" && <CommercialDocumentsView api={api} role={permissions.role} customers={parties.filter(p=>p.kind==="customer")} products={inventoryProducts} exportRows={(name,rows)=>void exportReportSheet(name,rows)} />}
+          {tab === "pos" && <PosView api={api} role={permissions.role} products={inventoryProducts} customers={parties.filter(p=>p.kind==="customer")} companyState={organization?.state} refresh={refresh} />}
           {tab === "returns" && <ReturnsView api={api} role={permissions.role} salesReturns={salesReturns} purchaseReturns={purchaseReturns} invoices={invoices.filter(invoice=>["issued","paid"].includes(invoice.status))} customers={parties.filter(p=>p.kind==="customer")} purchases={purchases.filter(p=>["confirmed","posted"].includes(p.status))} products={inventoryProducts} suppliers={suppliers} settings={returnSettings} from={reportFrom} to={reportTo} refresh={refresh} setSettings={setReturnSettings} exportRows={(name,rows)=>void exportReportSheet(name,rows)} />}
           {tab === "credit-notes" && (
             <>
@@ -5313,7 +5324,7 @@ type CommercialLineDraft={productId:string;description:string;quantity:number;un
 const emptyCommercialLine=():CommercialLineDraft=>({productId:"",description:"",quantity:1,unitPriceMinor:0,lineDiscountMinor:0,hsnCode:"",gstRateBps:0});
 function CommercialLineEditor({lines,setLines,products}:{lines:CommercialLineDraft[];setLines:(lines:CommercialLineDraft[])=>void;products:InventoryProduct[]}){
   function change(index:number,key:keyof CommercialLineDraft,value:string){const next=[...lines],line={...next[index]};if(key==="productId"){line.productId=value;const product=products.find(item=>item.id===value);if(product){line.description=product.name;line.unitPriceMinor=Number(product.sale_price_minor);line.hsnCode=product.hsn_code||"";line.gstRateBps=product.gst_rate_bps||0;}}else if(["quantity","unitPriceMinor","lineDiscountMinor","gstRateBps"].includes(key))line[key]=Number(value) as never;else line[key]=value as never;next[index]=line;setLines(next);}
-  return <div className="commercial-lines"><div className="commercial-lines-head"><span>ITEM</span><span>QUANTITY</span><span>RATE ₹</span><span>DISCOUNT ₹</span><span>GST %</span><span></span></div>{lines.map((line,index)=><div className="commercial-line" key={index}><label><select aria-label={`Item ${index+1}`} value={line.productId} onChange={event=>change(index,"productId",event.target.value)}><option value="">Custom / service item</option>{products.filter(product=>product.is_active).map(product=><option key={product.id} value={product.id}>{product.sku} · {product.name} · available {product.available_stock??product.stock_on_hand}</option>)}</select><input aria-label={`Description ${index+1}`} value={line.description} onChange={event=>change(index,"description",event.target.value)} placeholder="Item description"/></label><input aria-label={`Quantity ${index+1}`} type="number" min="1" step="1" value={line.quantity} onChange={event=>change(index,"quantity",event.target.value)}/><input aria-label={`Rate ${index+1}`} type="number" min="0" step="0.01" value={(line.unitPriceMinor/100).toFixed(2)} onChange={event=>change(index,"unitPriceMinor",String(Math.round(Number(event.target.value||0)*100)))}/><input aria-label={`Discount ${index+1}`} type="number" min="0" step="0.01" value={(line.lineDiscountMinor/100).toFixed(2)} onChange={event=>change(index,"lineDiscountMinor",String(Math.round(Number(event.target.value||0)*100)))}/><input aria-label={`GST percent ${index+1}`} type="number" min="0" max="100" step="0.01" value={(line.gstRateBps/100).toFixed(2)} onChange={event=>change(index,"gstRateBps",String(Math.round(Number(event.target.value||0)*100)))}/><button type="button" className="remove-line" disabled={lines.length===1} aria-label="Remove item" onClick={()=>setLines(lines.filter((_,i)=>i!==index))}>×</button></div>)}<button type="button" className="text-button" onClick={()=>setLines([...lines,emptyCommercialLine()])}>＋ Add item</button></div>;
+  return <div className="commercial-lines"><div className="commercial-lines-head"><span>ITEM</span><span>QUANTITY</span><span>RATE ₹</span><span>DISCOUNT ₹</span><span>GST %</span><span></span></div>{lines.map((line,index)=><div className="commercial-line" key={index}><label><select aria-label={`Item ${index+1}`} value={line.productId} onChange={event=>change(index,"productId",event.target.value)}><option value="">Custom / service item</option>{products.filter(product=>product.is_active).map(product=><option key={product.id} value={product.id}>{product.sku} · {product.barcode} · {product.name} · available {product.available_stock??product.stock_on_hand}</option>)}</select><input aria-label={`Description ${index+1}`} value={line.description} onChange={event=>change(index,"description",event.target.value)} placeholder="Item description"/></label><input aria-label={`Quantity ${index+1}`} type="number" min="1" step="1" value={line.quantity} onChange={event=>change(index,"quantity",event.target.value)}/><input aria-label={`Rate ${index+1}`} type="number" min="0" step="0.01" value={(line.unitPriceMinor/100).toFixed(2)} onChange={event=>change(index,"unitPriceMinor",String(Math.round(Number(event.target.value||0)*100)))}/><input aria-label={`Discount ${index+1}`} type="number" min="0" step="0.01" value={(line.lineDiscountMinor/100).toFixed(2)} onChange={event=>change(index,"lineDiscountMinor",String(Math.round(Number(event.target.value||0)*100)))}/><input aria-label={`GST percent ${index+1}`} type="number" min="0" max="100" step="0.01" value={(line.gstRateBps/100).toFixed(2)} onChange={event=>change(index,"gstRateBps",String(Math.round(Number(event.target.value||0)*100)))}/><button type="button" className="remove-line" disabled={lines.length===1} aria-label="Remove item" onClick={()=>setLines(lines.filter((_,i)=>i!==index))}>×</button></div>)}<button type="button" className="text-button" onClick={()=>setLines([...lines,emptyCommercialLine()])}>＋ Add item</button></div>;
 }
 
 function CommercialDocumentsView({api,role,customers,products,exportRows}:{api:<T,>(path:string,method?:string,body?:object,accessToken?:string)=>Promise<T>;role:string;customers:Party[];products:InventoryProduct[];exportRows:(name:string,rows:Record<string,unknown>[])=>void}){

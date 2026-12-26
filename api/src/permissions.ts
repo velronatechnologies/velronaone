@@ -7,15 +7,16 @@ export type Permission =
   | "purchase.view" | "purchase.create" | "purchase.edit" | "purchase.cancel" | "purchase.payment" | "purchase.payable"
   | "returns.sales.create" | "returns.purchase.create" | "returns.approve" | "returns.refund.customer" | "returns.refund.supplier"
   | "quotation.create" | "quotation.edit" | "quotation.convert" | "sales_order.view" | "sales_order.create" | "sales_order.edit" | "sales_order.cancel" | "sales_order.invoice" | "sales_order.override_stock" | "sales_order.override_qty" | "sales_order.change_rate"
+  | "pos.use" | "pos.hold" | "pos.discount.override" | "pos.credit_sale" | "pos.reprint" | "pos.dayclose.all"
   | "reports.sales" | "reports.profit" | "reports.gst" | "reports.export"
   | "settings.users" | "settings.workspace" | "settings.import" | "settings.backup" | "records.delete";
 
-const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete"];
+const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete"];
 const base: Record<string, Permission[]> = {
   owner: all,
   admin: all,
-  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","reports.sales","reports.gst","reports.export"],
-  cashier: ["billing.view","billing.create","billing.payment","billing.outstanding","inventory.view","returns.sales.create","returns.purchase.create","quotation.create","sales_order.view","sales_order.invoice"],
+  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.gst","reports.export"],
+  cashier: ["billing.view","billing.create","billing.payment","billing.outstanding","inventory.view","returns.sales.create","returns.purchase.create","quotation.create","sales_order.view","sales_order.invoice","pos.use","pos.hold","pos.reprint"],
   inventory_staff: ["inventory.view","inventory.product.manage","inventory.adjust"],
   accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","sales_order.view","reports.sales","reports.profit","reports.gst","reports.export"],
   viewer: ["billing.view","billing.outstanding","inventory.view","purchase.view","purchase.payable","sales_order.view","reports.sales"],
@@ -50,6 +51,14 @@ export function permissionFor(method: string, rawPath: string): Permission | nul
   if (/^\/sales-orders\/[^/]+\/(hold|confirm)$/.test(path)) return "sales_order.edit";
   if (/^\/sales-orders\/[^/]+$/.test(path)) return method === "GET" ? "sales_order.view" : "sales_order.edit";
   if (path === "/commercial/summary" || path === "/commercial/pending-orders") return "sales_order.view";
+  if (path === "/pos/products" || path === "/pos/settings") return method === "PATCH" ? "settings.workspace" : "pos.use";
+  if (path === "/pos/bills/hold" || /^\/pos\/bills\/[^/]+\/resume$/.test(path)) return "pos.hold";
+  if (path === "/pos/bills/held") return "pos.hold";
+  if (path === "/pos/complete") return "pos.use";
+  if (/^\/pos\/bills\/[^/]+\/reprint$/.test(path)) return "pos.reprint";
+  if (/^\/pos\/bills\/[^/]+$/.test(path)) return method === "GET" ? "pos.reprint" : "pos.hold";
+  if (path === "/pos/bills/recent") return "pos.use";
+  if (path === "/pos/day-close") return "pos.use";
   if (path === "/returns/sales") return method === "GET" ? "billing.view" : "returns.sales.create";
   if (path === "/returns/purchases") return method === "GET" ? "purchase.view" : "returns.purchase.create";
   if (path === "/returns/report") return "reports.sales";

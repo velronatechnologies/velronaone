@@ -16,6 +16,7 @@ import { ExportsController } from "./exports";
 import { ReportsController } from "./reports";
 import { ReturnsController } from "./returns";
 import { CommercialDocumentsController, PublicQuotationController } from "./orders";
+import { PosController } from "./pos";
 import { query } from "./db";
 import {
   PlatformOrganizationController,
@@ -49,6 +50,7 @@ class HealthController {
     ReportsController,
     ReturnsController,
     CommercialDocumentsController,
+    PosController,
     PublicQuotationController,
     WhatsAppController,
     WhatsAppContactController,

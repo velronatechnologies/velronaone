@@ -24,7 +24,7 @@ const uuid = (value: unknown): value is string =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const duplicate = (error: unknown): never => {
   if ((error as { code?: string }).code === "23505")
-    throw new ConflictException("SKU already exists in this workspace");
+    throw new ConflictException((error as { constraint?: string }).constraint?.includes("barcode") ? "Barcode already exists in this workspace" : "SKU already exists in this workspace");
   throw error;
 };
 
@@ -61,7 +61,7 @@ export class InventoryController {
   async products(@Req() req: AuthedRequest) {
     const rows=(
       await query(
-        `SELECT p.id,p.sku,p.name,p.category,p.hsn_code,p.gst_rate_bps,p.unit,
+        `SELECT p.id,p.sku,p.barcode,p.name,p.category,p.hsn_code,p.gst_rate_bps,p.unit,
           p.sale_price_minor,${req.principal.canViewCost ? "p.cost_price_minor," : ""}p.reorder_level,p.opening_stock,
           p.is_active,p.is_sample,p.created_at,
           COALESCE(SUM(m.quantity_delta),0)::integer AS stock_on_hand,
@@ -102,6 +102,7 @@ export class InventoryController {
     @Body()
     body: {
       sku?: string;
+      barcode?: string;
       name?: string;
       category?: string;
       hsnCode?: string;
@@ -114,6 +115,7 @@ export class InventoryController {
     },
   ) {
     const sku = body.sku?.trim().toUpperCase();
+    const barcode = body.barcode?.trim() || null;
     const category = body.category?.trim() || null;
     const hsnCode = body.hsnCode?.trim().toUpperCase() || null;
     const salePrice = body.salePriceMinor ?? 0;
@@ -125,6 +127,7 @@ export class InventoryController {
     if (
       !validText(sku, 60) ||
       !/^[A-Z0-9][A-Z0-9._/-]*$/.test(sku) ||
+      (barcode !== null && !/^[\x21-\x7E]{1,80}$/.test(barcode)) ||
       !validText(body.name) ||
       (category !== null && category.length > 100) ||
       (hsnCode !== null && !/^[A-Z0-9-]{2,20}$/.test(hsnCode)) ||
@@ -144,14 +147,15 @@ export class InventoryController {
       return await transaction(async (client) => {
         const created = await client.query(
           `INSERT INTO inventory.products(
-             organization_id,sku,name,category,hsn_code,gst_rate_bps,unit,
+             organization_id,sku,barcode,name,category,hsn_code,gst_rate_bps,unit,
              sale_price_minor,cost_price_minor,reorder_level,opening_stock
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-           RETURNING id,sku,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,
+           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+           RETURNING id,sku,barcode,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,
              cost_price_minor,reorder_level,opening_stock,is_active,is_sample,created_at`,
           [
             req.principal.organizationId,
             sku,
+            barcode,
             body.name!.trim(),
             category,
             hsnCode,
@@ -191,6 +195,7 @@ export class InventoryController {
     @Body()
     body: {
       sku?: string;
+      barcode?: string;
       name?: string;
       category?: string | null;
       hsnCode?: string | null;
@@ -204,6 +209,7 @@ export class InventoryController {
   ) {
     if (!uuid(id)) throw new BadRequestException("Invalid product ID");
     const sku = body.sku?.trim().toUpperCase();
+    const barcode = body.barcode?.trim();
     const name = body.name?.trim();
     const unit = body.unit?.trim();
     const category = body.category === undefined ? undefined : body.category?.trim() || null;
@@ -211,6 +217,7 @@ export class InventoryController {
     if (body.costPriceMinor !== undefined && !req.principal.canViewCost) throw new (require("@nestjs/common").ForbiddenException)("Purchase-price permission is required to change product cost.");
     if (
       (sku !== undefined && (!validText(sku, 60) || !/^[A-Z0-9][A-Z0-9._/-]*$/.test(sku))) ||
+      (barcode !== undefined && barcode !== "" && !/^[\x21-\x7E]{1,80}$/.test(barcode)) ||
       (name !== undefined && !validText(name)) ||
       (unit !== undefined && !validText(unit, 20)) ||
       (category !== undefined && category !== null && category.length > 100) ||
@@ -228,20 +235,21 @@ export class InventoryController {
         if(!before)throw new NotFoundException("Product not found");
         const result = await client.query(
           `UPDATE inventory.products SET
-             sku=COALESCE($3,sku),name=COALESCE($4,name),
-             category=CASE WHEN $5::boolean THEN $6 ELSE category END,
-             hsn_code=CASE WHEN $7::boolean THEN $8 ELSE hsn_code END,
-             gst_rate_bps=COALESCE($9,gst_rate_bps),unit=COALESCE($10,unit),
-             sale_price_minor=COALESCE($11,sale_price_minor),cost_price_minor=COALESCE($12,cost_price_minor),
-             reorder_level=COALESCE($13,reorder_level),is_active=COALESCE($14,is_active),is_sample=false
+             sku=COALESCE($3,sku),name=COALESCE($4,name),barcode=COALESCE(NULLIF($5,''),barcode),
+             category=CASE WHEN $6::boolean THEN $7 ELSE category END,
+             hsn_code=CASE WHEN $8::boolean THEN $9 ELSE hsn_code END,
+             gst_rate_bps=COALESCE($10,gst_rate_bps),unit=COALESCE($11,unit),
+             sale_price_minor=COALESCE($12,sale_price_minor),cost_price_minor=COALESCE($13,cost_price_minor),
+             reorder_level=COALESCE($14,reorder_level),is_active=COALESCE($15,is_active),is_sample=false
            WHERE organization_id=$1 AND id=$2
-           RETURNING id,sku,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,cost_price_minor,
+           RETURNING id,sku,barcode,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,cost_price_minor,
              reorder_level,opening_stock,is_active,is_sample,created_at`,
           [
             req.principal.organizationId,
             id,
             sku ?? null,
             name ?? null,
+            barcode ?? null,
             body.category !== undefined,
             category ?? null,
             body.hsnCode !== undefined,

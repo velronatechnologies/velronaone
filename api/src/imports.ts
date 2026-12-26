@@ -8,7 +8,7 @@ type ImportType="products"|"customers"|"suppliers";
 type DuplicateMode="skip"|"update"|"fail";
 type RecordRow=Record<string,unknown>;
 type Issue={row:number;status:"skipped"|"error";message:string};
-type Data={sku:string;name:string;category:string|null;unit:string;sellingMinor:number;costMinor:number;hsnCode:string|null;gstBps:number;reorderPoint:number;openingStock:number;phone:string|null;email:string|null;gstin:string|null;address:string|null;city:string|null;postalCode:string|null;state:string|null;openingMinor:number;creditDays:number;creditLimitMinor:number};
+type Data={sku:string;barcode:string|null;name:string;category:string|null;unit:string;sellingMinor:number;costMinor:number;hsnCode:string|null;gstBps:number;reorderPoint:number;openingStock:number;phone:string|null;email:string|null;gstin:string|null;address:string|null;city:string|null;postalCode:string|null;state:string|null;openingMinor:number;creditDays:number;creditLimitMinor:number};
 type Validation={rowNumber:number;status:"insert"|"update"|"skip"|"error";message:string;duplicateId?:string;duplicateKey?:string;data?:Data};
 type SqlExecutor={query:(sql:string,values?:unknown[])=>Promise<{rows:RecordRow[];rowCount:number|null}>};
 const uuid=(value:unknown):value is string=>typeof value==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -23,6 +23,7 @@ function intValue(input:unknown,fallback=0){if(input===undefined||input==="")ret
 function normalizeRow(type:ImportType,row:RecordRow,costPermission:boolean):{data?:Data;error?:string;duplicateKeys:string[]}{
   const name=stringValue(value(row,"name","product name","customer name","supplier name"));
   const sku=stringValue(value(row,"sku")).toUpperCase();
+  const barcode=stringValue(value(row,"barcode","ean","upc","barcode number"))||null;
   const email=stringValue(value(row,"email"))||null;
   const phone=stringValue(value(row,"phone","phone e164","phone number"))||null;
   const gstin=stringValue(value(row,"gstin")).toUpperCase()||null;
@@ -41,10 +42,11 @@ function normalizeRow(type:ImportType,row:RecordRow,costPermission:boolean):{dat
   if(creditDays===null||creditDays>365)return{error:"Credit days must be a whole number from 0 to 365.",duplicateKeys:[]};
   if(creditLimitMinor===null)return{error:"Credit limit must be a non-negative amount with up to two decimal places.",duplicateKeys:[]};
   const duplicateKeys=[...(phone?[`phone:${phone}`]:[]),...(gstin?[`gstin:${gstin}`]:[])];
-  const data:Data={sku,name,category:stringValue(value(row,"category"))||null,unit:stringValue(value(row,"unit"))||"pcs",
+  const data:Data={sku,barcode,name,category:stringValue(value(row,"category"))||null,unit:stringValue(value(row,"unit"))||"pcs",
     sellingMinor:0,costMinor:0,hsnCode:stringValue(value(row,"hsn code","hsnCode"))||null,gstBps:0,reorderPoint:0,openingStock:0,phone,email,gstin,address,city,postalCode,state,openingMinor,creditDays,creditLimitMinor};
   if(type==="products"){
     if(!/^[A-Z0-9][A-Z0-9._/-]{0,59}$/.test(sku))return{error:"SKU is required and may contain letters, numbers, dot, dash, slash or underscore.",duplicateKeys:[]};
+    if(barcode&&!/^[\x21-\x7E]{1,80}$/.test(barcode))return{error:"Barcode must contain 1–80 printable characters.",duplicateKeys:[]};
     data.sku=sku;
     const selling=amountMinor(row,["selling price","sale price","sellingPrice"],["selling price minor","sale price minor","salePriceMinor"]);
     const cost=amountMinor(row,["cost price","purchase price","costPrice"],["cost price minor","costPriceMinor"]);
@@ -58,7 +60,7 @@ function normalizeRow(type:ImportType,row:RecordRow,costPermission:boolean):{dat
     if(gst===null||gst>10000)return{error:"GST percentage must be from 0 to 100.",duplicateKeys:[]};
     if(data.hsnCode&&!/^[A-Z0-9-]{2,20}$/i.test(data.hsnCode))return{error:"HSN code must be 2–20 letters, numbers or dashes.",duplicateKeys:[]};
     data.sellingMinor=selling;data.costMinor=cost;data.openingStock=stock;data.reorderPoint=reorder;data.gstBps=gst;
-    return{data,duplicateKeys:[`sku:${sku.toLowerCase()}`]};
+    return{data,duplicateKeys:[`sku:${sku.toLowerCase()}`,...(barcode?[`barcode:${barcode.toUpperCase()}`]:[])]};
   }
   return{data,duplicateKeys};
 }
@@ -66,8 +68,8 @@ function normalizeRow(type:ImportType,row:RecordRow,costPermission:boolean):{dat
 async function validateRows(executor:SqlExecutor,organizationId:string,type:ImportType,rows:RecordRow[],mode:DuplicateMode,costPermission:boolean):Promise<Validation[]>{
   const existing=new Map<string,string>();
   if(type==="products"){
-    const found=await executor.query("SELECT id,lower(sku) AS sku_key FROM inventory.products WHERE organization_id=$1",[organizationId]);
-    for(const item of found.rows)existing.set(`sku:${String(item.sku_key)}`,String(item.id));
+    const found=await executor.query("SELECT id,lower(sku) AS sku_key,upper(barcode) AS barcode_key FROM inventory.products WHERE organization_id=$1",[organizationId]);
+    for(const item of found.rows){existing.set(`sku:${String(item.sku_key)}`,String(item.id));if(item.barcode_key)existing.set(`barcode:${String(item.barcode_key)}`,String(item.id));}
   }else{
     const kind=type==="customers"?"customer":"vendor";
     const found=await executor.query("SELECT id,phone_e164,gstin FROM core.parties WHERE organization_id=$1 AND kind=$2",[organizationId,kind]);
@@ -119,9 +121,9 @@ export class ImportsController {
         if(item.status==="update"&&!targetId)throw new Error(`Could not resolve duplicate target on row ${item.rowNumber}.`);
         if(type==="products"){
           if(item.status==="update"){
-            await client.query("UPDATE inventory.products SET name=$3,category=$4,hsn_code=$5,gst_rate_bps=$6,unit=$7,sale_price_minor=$8,cost_price_minor=CASE WHEN $9 THEN $10 ELSE cost_price_minor END,reorder_level=$11,is_active=true WHERE organization_id=$1 AND id=$2",[req.principal.organizationId,targetId,data.name,data.category,data.hsnCode,data.gstBps,data.unit,data.sellingMinor,req.principal.canViewCost,data.costMinor,data.reorderPoint]);
+            await client.query("UPDATE inventory.products SET name=$3,barcode=COALESCE($4,barcode),category=$5,hsn_code=$6,gst_rate_bps=$7,unit=$8,sale_price_minor=$9,cost_price_minor=CASE WHEN $10 THEN $11 ELSE cost_price_minor END,reorder_level=$12,is_active=true WHERE organization_id=$1 AND id=$2",[req.principal.organizationId,targetId,data.name,data.barcode,data.category,data.hsnCode,data.gstBps,data.unit,data.sellingMinor,req.principal.canViewCost,data.costMinor,data.reorderPoint]);
           }else{
-            const result=await client.query<{id:string}>("INSERT INTO inventory.products(organization_id,sku,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,cost_price_minor,reorder_level,opening_stock) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",[req.principal.organizationId,data.sku,data.name,data.category,data.hsnCode,data.gstBps,data.unit,data.sellingMinor,data.costMinor,data.reorderPoint,data.openingStock]);
+            const result=await client.query<{id:string}>("INSERT INTO inventory.products(organization_id,sku,barcode,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,cost_price_minor,reorder_level,opening_stock) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",[req.principal.organizationId,data.sku,data.barcode,data.name,data.category,data.hsnCode,data.gstBps,data.unit,data.sellingMinor,data.costMinor,data.reorderPoint,data.openingStock]);
             targetId=result.rows[0].id;
             if(data.openingStock)await recordStockMovement(client,{organizationId:req.principal.organizationId,productId:targetId,quantityDelta:data.openingStock,movementType:"opening",reason:`Opening stock imported from ${fileName}`,userId:req.principal.userId,referenceType:"import",referenceId:targetId});
           }
