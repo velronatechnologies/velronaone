@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import PosView from "./pos";
+import { Button, SidebarItem } from "./ui";
 
 declare global {
   interface Window {
@@ -2451,24 +2452,18 @@ export default function Home() {
               {group.items.map((key) => {
                 const item = nav.find((entry) => entry.key === key)!;
                 return (
-                  <button
+                  <SidebarItem
                     key={item.key}
-                    className={tab === item.key ? "active" : ""}
+                    active={tab === item.key}
+                    label={item.label}
+                    icon={<NavIcon kind={item.key} />}
                     onClick={() => {
                       setTab(item.key);
                       setSelected(null);
                       setShowInlineCustomer(false);
                       setMessage("");
                     }}
-                  >
-                    <span className="nav-icon">
-                      <NavIcon kind={item.key} />
-                    </span>
-                    {item.label}
-                    {tab === item.key && (
-                      <span className="active-arrow">›</span>
-                    )}
-                  </button>
+                  />
                 );
               })}
             </div>
@@ -3449,14 +3444,14 @@ export default function Home() {
               <label>Email<input name="email" type="email" placeholder="staff@example.com"/></label>
               <label>Phone (optional)<input name="phoneE164" type="tel" placeholder="+919876543210"/></label>
               <label>Role<select name="role"><option value="cashier">Cashier / Billing Staff</option><option value="inventory_staff">Inventory Staff</option><option value="manager">Manager</option><option value="accountant">Accountant</option><option value="viewer">Viewer</option>{permissions.role==="owner"&&<option value="admin">Admin</option>}</select></label>
-              <button className="primary" type="submit">Create invitation</button>
+              <Button variant="primary" type="submit">Create invitation</Button>
             </form>
             {inviteLink&&<div className="backup-callout"><div><strong>Invitation link</strong><p className="muted">This link expires after seven days and can be accepted once.</p><code>{inviteLink}</code></div><button className="secondary" type="button" onClick={()=>void navigator.clipboard?.writeText(inviteLink).then(()=>setMessage("Invitation link copied."))}>Copy link</button></div>}
             <h3>Workspace members</h3>
             <div className="table-wrap"><table className="data-table"><thead><tr><th>MEMBER</th><th>ROLE</th><th>COST / PROFIT</th><th>INVOICE CANCEL</th><th>ACCESS</th><th></th></tr></thead><tbody>{workspaceMembers.map(m=><tr key={m.user_id}><td>{m.email}<small>{m.phone_e164||""}</small></td><td><select value={m.role} disabled={m.role==="owner"&&permissions.role!=="owner"} onChange={e=>void updateMember(m,"role",e.target.value)}><option value="owner" disabled={permissions.role!=="owner"}>Owner</option><option value="admin">Admin</option><option value="manager">Manager</option><option value="cashier">Cashier / Billing Staff</option><option value="inventory_staff">Inventory Staff</option><option value="accountant">Accountant</option><option value="viewer">Viewer</option></select></td><td><input aria-label={`Cost visibility for ${m.email}`} type="checkbox" checked={m.can_view_cost} disabled={!m.is_active} onChange={e=>void updateMember(m,"canViewCost",e.target.checked)}/></td><td><input aria-label={`Invoice cancellation for ${m.email}`} type="checkbox" checked={m.can_delete_invoices} disabled={!m.is_active} onChange={e=>void updateMember(m,"canDeleteInvoices",e.target.checked)}/></td><td>{m.is_active?"Active":"Deactivated"}</td><td><button className="secondary" type="button" onClick={()=>void updateMember(m,"isActive",!m.is_active)}>{m.is_active?"Deactivate":"Reactivate"}</button></td></tr>)}</tbody></table>{!workspaceMembers.length&&<p className="muted">No members loaded yet.</p>}</div>
             <h3>Pending and recent invitations</h3><div className="table-wrap"><table className="data-table"><thead><tr><th>INVITED TO</th><th>ROLE</th><th>STATUS</th><th>EXPIRES</th><th>CREATED</th></tr></thead><tbody>{workspaceInvites.map(invite=><tr key={invite.id}><td>{invite.email||invite.phone_e164}</td><td>{invite.role.replaceAll("_"," ")}</td><td>{invite.accepted_at?"Accepted":new Date(invite.expires_at)<new Date()?"Expired":"Pending"}</td><td>{new Date(invite.expires_at).toLocaleString()}</td><td>{new Date(invite.created_at).toLocaleString()}</td></tr>)}</tbody></table>{!workspaceInvites.length&&<p className="muted">Invitations you create appear here.</p>}</div>
             <div className="panel-heading"><div><h3>Append-only audit log</h3><p className="muted">Entries cannot be edited or removed from the application.</p></div></div>
-            <div className="form-grid"><label>User<select value={auditUserFilter} onChange={e=>setAuditUserFilter(e.target.value)}><option value="">All users</option>{workspaceMembers.map(m=><option key={m.user_id} value={m.user_id}>{m.email}</option>)}</select></label><label>Action<select value={auditActionFilter} onChange={e=>setAuditActionFilter(e.target.value)}><option value="">All actions</option>{[...new Set(auditEntries.map(a=>a.action))].sort().map(action=><option key={action} value={action}>{action.replaceAll("_"," ")}</option>)}</select></label><label>From<input type="date" value={auditFromFilter} onChange={e=>setAuditFromFilter(e.target.value)}/></label><label>To<input type="date" value={auditToFilter} onChange={e=>setAuditToFilter(e.target.value)}/></label><button className="secondary" type="button" onClick={()=>void loadTeam()}>Apply audit filters</button></div>
+            <div className="form-grid team-audit-filters"><label>User<select value={auditUserFilter} onChange={e=>setAuditUserFilter(e.target.value)}><option value="">All users</option>{workspaceMembers.map(m=><option key={m.user_id} value={m.user_id}>{m.email}</option>)}</select></label><label>Action<select value={auditActionFilter} onChange={e=>setAuditActionFilter(e.target.value)}><option value="">All actions</option>{[...new Set(auditEntries.map(a=>a.action))].sort().map(action=><option key={action} value={action}>{action.replaceAll("_"," ")}</option>)}</select></label><label>From<input type="date" value={auditFromFilter} onChange={e=>setAuditFromFilter(e.target.value)}/></label><label>To<input type="date" value={auditToFilter} onChange={e=>setAuditToFilter(e.target.value)}/></label><Button type="button" onClick={()=>void loadTeam()}>Apply audit filters</Button></div>
             {auditEntries.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>TIME</th><th>USER</th><th>EVENT</th><th>ENTITY</th><th>DETAILS</th></tr></thead><tbody>{auditEntries.map(a=><tr key={a.id}><td>{new Date(a.created_at).toLocaleString()}</td><td>{a.actor_email||"System"}</td><td>{a.action.replaceAll("_"," ")}</td><td>{a.entity_type}</td><td><code>{JSON.stringify(a.details)}</code></td></tr>)}</tbody></table></div>:<p className="muted">No audit events match these filters.</p>}
           </section>}
           {tab === "core-reports" && <OwnerReportsView data={reportBundle} from={reportFrom} to={reportTo} preset={reportPreset} canViewCost={permissions.canViewCost} collectedMonth={dashboardSummary.collected_month} customers={parties.filter(p=>p.kind==="customer")} suppliers={suppliers} products={inventoryProducts} customerId={reportCustomerFilter} supplierId={reportSupplierFilter} productId={reportProductFilter} movementType={reportMovementFilter} setCustomerId={setReportCustomerFilter} setSupplierId={setReportSupplierFilter} setProductId={setReportProductFilter} setMovementType={setReportMovementFilter} setFrom={(value)=>{setReportPreset("custom");setReportFrom(value);}} setTo={(value)=>{setReportPreset("custom");setReportTo(value);}} setRange={setReportRange} refresh={()=>void loadReportBundle()} exportRows={(name,rows)=>void exportReportSheet(name,rows)} />}
@@ -5408,8 +5403,8 @@ function ReturnsView({api,role,salesReturns,purchaseReturns,invoices,customers,p
     <div className="section-heading"><div><span className="eyebrow">RETURNS &amp; TAX ADJUSTMENTS</span><h2>Sales and purchase returns</h2><p className="muted">Issue linked credit and debit notes. Stock, tax and balances update with each confirmed return.</p></div><button className="secondary-action" type="button" onClick={()=>void runUi(exportAll)}>Export returns report to Excel</button></div>
     {ownerAdmin&&<section className="panel return-approval-setting"><div><strong>Require approval for staff returns</strong><p className="muted">Cashier return requests stay pending until a different owner, admin or manager approves them.</p></div><label className="toggle-label"><input type="checkbox" checked={settings.requireApproval} onChange={event=>void runUi(async()=>{const next=await api<ReturnSettings>("/returns/settings","PATCH",{requireApproval:event.target.checked});setSettings(next);await refresh();})}/> Require approval</label></section>}
     <div className="return-form-grid">
-      <section className="panel"><div className="panel-heading"><div><h3>Customer sales return</h3><p className="muted">Return quantity is limited to the original invoice balance.</p></div><span className="panel-icon">CN</span></div><label>Invoice<select value={saleInvoiceId} onChange={event=>setSaleInvoiceId(event.target.value)}><option value="">Choose issued invoice</option>{invoices.map(item=><option key={item.id} value={item.id}>{item.number} · {item.customer} · {money(item.total_minor,item.currency)}</option>)}</select></label>{saleDetail&&<div className="return-item-list">{saleDetail.lines.map((line:any,index:number)=><div className="return-item-row" key={line.id||index}><div><strong>{line.description}</strong><small>{line.quantity} sold · {line.hsn_code||"No HSN"} · {percentFromBps(line.gst_rate_bps||0)} GST</small></div><input aria-label={`Return quantity ${line.description}`} type="number" min="0" max={line.quantity} step="1" value={saleQty[String(line.id)]||0} onChange={event=>setSaleQty(current=>({...current,[String(line.id)]:Number(event.target.value)}))}/><select aria-label={`Condition ${line.description}`} value={saleCondition[String(line.id)]||"resaleable"} onChange={event=>setSaleCondition(current=>({...current,[String(line.id)]:event.target.value as "resaleable"|"damaged"}))}><option value="resaleable">Resaleable</option><option value="damaged">Damaged</option></select></div>)}</div>}<label>Return reason<input value={saleReason} onChange={event=>setSaleReason(event.target.value)} placeholder="Damaged, wrong item, excess quantity, quality issue…" maxLength={500}/></label><button className="primary" type="button" disabled={!saleDetail||!saleReason.trim()} onClick={()=>void runUi(createSales)}>Create sales return</button></section>
-      <section className="panel"><div className="panel-heading"><div><h3>Supplier purchase return</h3><p className="muted">Stock must be available to return items to the supplier.</p></div><span className="panel-icon">DN</span></div><label>Purchase<select value={purchaseId} onChange={event=>setPurchaseId(event.target.value)}><option value="">Choose confirmed purchase</option>{purchases.map(item=><option key={item.id} value={item.id}>{item.number} · {item.supplier_name} · {money(item.total_minor,item.currency)}</option>)}</select></label>{purchaseDetail&&<div className="return-item-list">{purchaseDetail.lines.map((line:any,index:number)=><div className="return-item-row" key={line.id||index}><div><strong>{line.description}</strong><small>{line.quantity} purchased · {line.hsn_code||"No HSN"} · {percentFromBps(line.gst_rate_bps||0)} GST</small></div><input aria-label={`Purchase return quantity ${line.description}`} type="number" min="0" max={line.quantity} step="1" value={purchaseQty[String(line.id)]||0} onChange={event=>setPurchaseQty(current=>({...current,[String(line.id)]:Number(event.target.value)}))}/></div>)}</div>}<label>Return reason<input value={purchaseReason} onChange={event=>setPurchaseReason(event.target.value)} placeholder="Damaged, wrong item, excess quantity…" maxLength={500}/></label>{ownerAdmin&&<label className="inline-check"><input type="checkbox" checked={overrideStock} onChange={event=>setOverrideStock(event.target.checked)}/> Allow stock below zero with owner/admin override</label>}<button className="primary" type="button" disabled={!purchaseDetail||!purchaseReason.trim()} onClick={()=>void runUi(createPurchaseReturn)}>Create purchase return</button></section>
+      <section className="panel"><div className="panel-heading"><div><h3>Customer sales return</h3><p className="muted">Return quantity is limited to the original invoice balance.</p></div><span className="panel-icon">CN</span></div><label>Invoice<select value={saleInvoiceId} onChange={event=>setSaleInvoiceId(event.target.value)}><option value="">Choose issued invoice</option>{invoices.map(item=><option key={item.id} value={item.id}>{item.number} · {item.customer} · {money(item.total_minor,item.currency)}</option>)}</select></label>{saleDetail&&<div className="return-item-list">{saleDetail.lines.map((line:any,index:number)=><div className="return-item-row" key={line.id||index}><div><strong>{line.description}</strong><small>{line.quantity} sold · {line.hsn_code||"No HSN"} · {percentFromBps(line.gst_rate_bps||0)} GST</small></div><input aria-label={`Return quantity ${line.description}`} type="number" min="0" max={line.quantity} step="1" value={saleQty[String(line.id)]||0} onChange={event=>setSaleQty(current=>({...current,[String(line.id)]:Number(event.target.value)}))}/><select aria-label={`Condition ${line.description}`} value={saleCondition[String(line.id)]||"resaleable"} onChange={event=>setSaleCondition(current=>({...current,[String(line.id)]:event.target.value as "resaleable"|"damaged"}))}><option value="resaleable">Resaleable</option><option value="damaged">Damaged</option></select></div>)}</div>}<label>Return reason<input value={saleReason} onChange={event=>setSaleReason(event.target.value)} placeholder="Damaged, wrong item, excess quantity, quality issue…" maxLength={500}/></label><Button variant="primary" type="button" disabled={!saleDetail||!saleReason.trim()} onClick={()=>void runUi(createSales)}>Create sales return</Button></section>
+      <section className="panel"><div className="panel-heading"><div><h3>Supplier purchase return</h3><p className="muted">Stock must be available to return items to the supplier.</p></div><span className="panel-icon">DN</span></div><label>Purchase<select value={purchaseId} onChange={event=>setPurchaseId(event.target.value)}><option value="">Choose confirmed purchase</option>{purchases.map(item=><option key={item.id} value={item.id}>{item.number} · {item.supplier_name} · {money(item.total_minor,item.currency)}</option>)}</select></label>{purchaseDetail&&<div className="return-item-list">{purchaseDetail.lines.map((line:any,index:number)=><div className="return-item-row" key={line.id||index}><div><strong>{line.description}</strong><small>{line.quantity} purchased · {line.hsn_code||"No HSN"} · {percentFromBps(line.gst_rate_bps||0)} GST</small></div><input aria-label={`Purchase return quantity ${line.description}`} type="number" min="0" max={line.quantity} step="1" value={purchaseQty[String(line.id)]||0} onChange={event=>setPurchaseQty(current=>({...current,[String(line.id)]:Number(event.target.value)}))}/></div>)}</div>}<label>Return reason<input value={purchaseReason} onChange={event=>setPurchaseReason(event.target.value)} placeholder="Damaged, wrong item, excess quantity…" maxLength={500}/></label>{ownerAdmin&&<label className="inline-check"><input type="checkbox" checked={overrideStock} onChange={event=>setOverrideStock(event.target.checked)}/> Allow stock below zero with owner/admin override</label>}<Button variant="primary" type="button" disabled={!purchaseDetail||!purchaseReason.trim()} onClick={()=>void runUi(createPurchaseReturn)}>Create purchase return</Button></section>
     </div>
     <section className="panel"><div className="panel-heading"><div><h3>Credit notes · Sales returns</h3><p className="muted">{salesReturns.length} notes in this date range.</p></div><button className="secondary-action" type="button" onClick={()=>exportRows("sales-returns",salesReturns.map(row=>({Number:row.number,Customer:row.customer,Invoice:row.invoice_number||"No invoice reference",Reason:row.return_reason||row.reason,Status:row.status,AmountMinor:row.total_minor,RefundedMinor:row.refunded_minor,Date:row.issued_at}))) }>Export credit notes</button></div>{salesReturns.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>NOTE</th><th>CUSTOMER / INVOICE</th><th>REASON</th><th>STATUS</th><th>AMOUNT</th><th>ACTIONS</th></tr></thead><tbody>{salesReturns.map(row=><tr key={row.id}><td>{invoiceDueLabel(row.issued_at)}</td><td>{row.number}</td><td>{row.customer}<br/><small>{row.invoice_number||"No invoice reference"}</small></td><td>{row.return_reason||row.reason}</td><td>{row.status}</td><td>{money(row.total_minor,row.currency||"INR")}</td><td className="return-actions">{row.status==="pending_approval"&&canApprove&&<button className="inline-link" onClick={()=>void runUi(()=>approve("sales",row.id))}>Approve</button>}{row.status==="issued"&&<><button className="inline-link" onClick={()=>void runUi(()=>editReturn("sales",row.id,row.return_reason||row.reason))}>Edit</button><button className="inline-link" onClick={()=>void runUi(()=>printNote("sales",row.id))}>Print / PDF</button><button className="inline-link" onClick={()=>void runUi(()=>refund("sales",row.id))}>Refund</button>{canApprove&&<button className="inline-link danger-link" onClick={()=>void runUi(()=>cancel("sales",row.id))}>Cancel</button>}</>}</td></tr>)}</tbody></table></div>:<Empty label="No customer returns" description="Create a sales return against an invoice to issue a credit note."/>}</section>
     <section className="panel"><div className="panel-heading"><div><h3>Debit notes · Purchase returns</h3><p className="muted">{purchaseReturns.length} notes in this date range.</p></div><button className="secondary-action" type="button" onClick={()=>exportRows("purchase-returns",purchaseReturns.map(row=>({Number:row.number,Supplier:row.supplier,Purchase:row.purchase_number||"",SupplierInvoice:row.supplier_invoice_number||"",Reason:row.reason,Status:row.status,AmountMinor:row.total_minor,RefundedMinor:row.refunded_minor,Date:row.created_at}))) }>Export debit notes</button></div>{purchaseReturns.length?<div className="table-wrap"><table className="data-table"><thead><tr><th>DATE</th><th>NOTE</th><th>SUPPLIER / PURCHASE</th><th>REASON</th><th>STATUS</th><th>AMOUNT</th><th>ACTIONS</th></tr></thead><tbody>{purchaseReturns.map(row=><tr key={row.id}><td>{invoiceDueLabel(row.created_at)}</td><td>{row.number}</td><td>{row.supplier}<br/><small>{row.purchase_number} · {row.supplier_invoice_number||""}</small></td><td>{row.reason}</td><td>{row.status}</td><td>{money(row.total_minor,"INR")}</td><td className="return-actions">{row.status==="pending_approval"&&canApprove&&<button className="inline-link" onClick={()=>void runUi(()=>approve("purchases",row.id))}>Approve</button>}{row.status==="issued"&&<><button className="inline-link" onClick={()=>void runUi(()=>editReturn("purchases",row.id,row.reason))}>Edit</button><button className="inline-link" onClick={()=>void runUi(()=>printNote("purchases",row.id))}>Print / PDF</button><button className="inline-link" onClick={()=>void runUi(()=>refund("purchases",row.id))}>Receive refund</button>{canApprove&&<button className="inline-link danger-link" onClick={()=>void runUi(()=>cancel("purchases",row.id))}>Cancel</button>}</>}</td></tr>)}</tbody></table></div>:<Empty label="No supplier returns" description="Create a purchase return to issue a debit note and reduce stock."/>}</section>
@@ -5524,6 +5519,61 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <path d="m3 7 9-4 9 4v10l-9 4-9-4z" />
         <path d="m3 7 9 4 9-4M12 11v10M7.5 5l9 4" />
+      </>
+    ),
+    purchases: (
+      <>
+        <path d="M3 7h18v13H3z" />
+        <path d="M7 7V4h10v3M3 11h18M9 11v2h6v-2" />
+      </>
+    ),
+    suppliers: (
+      <>
+        <path d="M8 12h8M12 8v8" />
+        <path d="M4 7h5l3 3 3-3h5M4 17h5l3-3 3 3h5" />
+        <path d="M4 7v10M20 7v10" />
+      </>
+    ),
+    receivables: (
+      <>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M3 10h18M7 15h4" />
+      </>
+    ),
+    imports: (
+      <>
+        <path d="M12 3v12M8 7l4-4 4 4" />
+        <path d="M5 14v6h14v-6M9 17h6" />
+      </>
+    ),
+    team: (
+      <>
+        <circle cx="9" cy="8" r="3" />
+        <path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M17 14a5 5 0 0 1 4 5v1" />
+      </>
+    ),
+    "core-reports": (
+      <>
+        <path d="M4 20V5M4 20h17" />
+        <path d="M7 15h3v3H7zM12 10h3v8h-3zM17 6h3v12h-3z" />
+      </>
+    ),
+    returns: (
+      <>
+        <path d="M9 14 5 10l4-4" />
+        <path d="M5 10h9a5 5 0 0 1 0 10h-2M15 10l4-4-4-4" />
+      </>
+    ),
+    "commercial-docs": (
+      <>
+        <path d="M6 3h9l3 3v15H6z" />
+        <path d="M9 11h6M9 15h6M9 18h4" />
+      </>
+    ),
+    pos: (
+      <>
+        <path d="M4 4h2v2H4zM9 4h2v2H9zM14 4h2v2h-2zM19 4h1v2h-1zM4 9h2v2H4zM9 9h2v2H9zM14 9h2v2h-2zM19 9h1v2h-1zM4 14h2v2H4zM9 14h2v2H9zM14 14h2v2h-2z" />
+        <path d="M4 19h2M9 19h2M14 19h6" />
       </>
     ),
     accounts: (

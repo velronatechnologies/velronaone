@@ -5590,3 +5590,245 @@ tbody tr:hover {
   .return-print-total { display:flex; justify-content:flex-end; gap:16px; margin-top:18px; font-size:18px; }
   .return-print-sheet .hide-print { display:none !important; }
 }
+
+/* Shared Velrona One UI tokens and control sizing */
+:root {
+  --ui-accent: #2a6bc9;
+  --ui-accent-hover: #205aa9;
+  --ui-ink: #172033;
+  --ui-muted: #61708a;
+  --ui-line: #dce3ed;
+  --ui-surface: #fff;
+  --ui-radius: 9px;
+  --ui-control-height: 40px;
+  --ui-control-height-sm: 34px;
+}
+
+button,
+.file-action {
+  transition: color 140ms ease, background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+.file-action:focus-within {
+  outline: 3px solid #2a6bc966;
+  outline-offset: 2px;
+}
+
+/* Primary, secondary and danger/ghost are the only visual button variants. */
+.primary,
+.danger-button,
+.secondary,
+.secondary-action,
+.text-button,
+.inline-link {
+  min-height: var(--ui-control-height);
+  border-radius: var(--ui-radius);
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  justify-content: center;
+  gap: 8px;
+  white-space: normal;
+  width: auto;
+  box-shadow: none;
+}
+.primary {
+  color: #fff;
+  background: var(--ui-accent);
+  border: 1px solid var(--ui-accent);
+}
+.primary:hover:not(:disabled) { background: var(--ui-accent-hover); border-color: var(--ui-accent-hover); }
+.secondary,
+.secondary-action {
+  color: #344054;
+  background: #fff;
+  border: 1px solid var(--ui-line);
+}
+.secondary:hover:not(:disabled),
+.secondary-action:hover:not(:disabled) { background: #f5f8fc; border-color: #bac8da; }
+.danger-button,
+.inline-link,
+.text-button {
+  color: #475467;
+  background: transparent;
+  border: 1px solid transparent;
+}
+.ui-small { min-height: var(--ui-control-height-sm) !important; padding: 0 10px !important; font-size: 12px !important; }
+.ui-badge { display: inline-flex; align-items: center; min-height: 24px; border: 1px solid transparent; border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.ui-badge-neutral { color: #475467; background: #f2f4f7; border-color: #e4e7ec; }
+.ui-badge-success { color: #067647; background: #ecfdf3; border-color: #abefc6; }
+.ui-badge-warning { color: #93370d; background: #fffaeb; border-color: #fedf89; }
+.ui-badge-danger { color: #b42318; background: #fef3f2; border-color: #fecdca; }
+.sidebar-item-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.danger-button { color: #b42318; border-color: #f0c2bf; }
+.danger-button:hover:not(:disabled) { color: #912018; background: #fff1f0; }
+.inline-link,
+.text-button { color: var(--ui-accent); }
+.inline-link { min-height: var(--ui-control-height-sm); padding: 0 8px; font-size: 12px; }
+.inline-link:hover,
+.text-button:hover { background: #eef4ff; }
+.inline-link.danger-link { color: #b42318; }
+.primary:disabled,
+.secondary:disabled,
+.secondary-action:disabled,
+.danger-button:disabled { opacity: .55; cursor: not-allowed; }
+.wide,
+.primary.full,
+.secondary.full { width: auto; }
+.form-grid > button { align-self: end; justify-self: start; }
+.file-action { display: inline-flex; align-items: center; width: auto; cursor: pointer; }
+.file-action:hover { background: var(--ui-accent-hover); }
+
+input,
+select,
+textarea {
+  min-height: var(--ui-control-height);
+  border-color: var(--ui-line);
+  border-radius: var(--ui-radius);
+  color: var(--ui-ink);
+}
+input:focus,
+select:focus,
+textarea:focus { border-color: var(--ui-accent); box-shadow: 0 0 0 3px #2a6bc91c; }
+label { gap: 6px; color: #475467; font-size: 12px; font-weight: 600; }
+label:has(input[name="hsnCode"]) { min-width: 132px; }
+label:has(input[name="gstPercent"]) { min-width: 104px; }
+label:has(input[name="quantity"]),
+label:has(input[name="reorderLevel"]) { min-width: 92px; }
+label:has(input[name="salePrice"]),
+label:has(input[name="costPrice"]) { min-width: 138px; }
+label:has(input[name="hsnCode"]) > input { min-width: 0; width: 100%; }
+.invoice-line-row {
+  grid-template-columns: minmax(135px, 1fr) minmax(180px, 1.45fr) 88px minmax(135px, 1fr) minmax(140px, .8fr) minmax(110px, .7fr) 34px;
+  gap: 10px;
+}
+.invoice-line-row label { min-width: 0; }
+.invoice-line-row label:has(input[name="hsnCode"]) { min-width: 140px; }
+.invoice-line-row label:has(input[name="hsnCode"]) input { min-width: 130px; }
+.invoice-line-row label:has(input[name="quantity"]) input { min-width: 76px; }
+.invoice-line-row label:has(input[name="gstPercent"]) input { min-width: 100px; }
+
+.sidebar nav { gap: 12px; }
+.nav-group { gap: 3px; }
+.nav-group .nav-caption { padding-left: 16px; padding-bottom: 6px; }
+.sidebar nav button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: calc(100% - 16px);
+  min-height: 40px;
+  height: 40px;
+  margin: 0 8px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  text-align: left;
+  color: #475467;
+  background: transparent;
+  font-size: 13px;
+  font-weight: 500;
+}
+.sidebar nav button:hover { background: #f5f8fc; color: var(--ui-ink); }
+.sidebar nav button.active {
+  position: relative;
+  color: #194b91;
+  background: #edf4ff;
+  border-color: #d9e8ff;
+  font-weight: 600;
+}
+.sidebar nav button.active::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 4px 4px 0;
+  background: var(--ui-accent);
+}
+.nav-icon { display: inline-grid; place-items: center; flex: 0 0 19px; width: 19px; height: 20px; color: #475a76; }
+.nav-icon svg { width: 18px; height: 18px; stroke-width: 1.75; }
+.sidebar nav button.active .nav-icon { color: var(--ui-accent); }
+.active-arrow { margin-left: auto; font-size: 18px; line-height: 1; }
+
+.panel,
+.stat-card {
+  border-color: #e0e6ef;
+  border-radius: 12px;
+  box-shadow: 0 1px 2px #10182808;
+}
+.data-table { min-width: 640px; border-collapse: separate; border-spacing: 0; }
+.data-table th { height: 40px; color: #526078; background: #f8fafc; font-size: 10px; letter-spacing: .04em; vertical-align: middle; }
+.data-table td { min-height: 48px; padding-top: 12px; padding-bottom: 12px; vertical-align: middle; }
+.data-table td:has(> :last-child input[type="checkbox"]),
+.data-table th:last-child { text-align: left; }
+.table-wrap { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; }
+
+.button-row,
+.export-actions { align-items: center; flex-wrap: wrap; gap: 8px; }
+.export-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); }
+.export-actions > button { width: 100%; justify-content: flex-start; text-align: left; }
+.backup-callout { min-width: 0; flex-wrap: wrap; }
+.backup-callout > div { min-width: 0; flex: 1 1 320px; }
+.backup-callout > button { flex: 0 1 auto; }
+.import-file-summary,
+.backup-callout { border-radius: 12px; }
+.returns-workspace .inline-check,
+.return-form-grid label:has(input[type="checkbox"]),
+.return-approval-setting .toggle-label {
+  display: flex;
+  align-items: center;
+  flex-direction: row;
+  gap: 9px;
+  min-height: 28px;
+  font-weight: 500;
+}
+.returns-workspace input[type="checkbox"],
+.return-approval-setting input[type="checkbox"],
+.data-table input[type="checkbox"] {
+  appearance: auto;
+  flex: 0 0 16px;
+  width: 16px;
+  min-width: 16px;
+  min-height: 16px;
+  height: 16px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--ui-accent);
+}
+.return-form-grid .panel > .primary { justify-self: end; }
+.return-form-grid .panel > label:has(select) { min-width: 0; }
+.team-audit-filters { align-items: end; }
+.team-audit-filters > button { margin-bottom: 0; }
+
+@media (max-width: 760px) {
+  .content { padding: 20px 14px 32px; }
+  .page-heading,
+  .section-heading { align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
+  .invoice-line-row { grid-template-columns: minmax(0, 1fr) minmax(100px, .7fr); }
+  .invoice-line-row label:first-child,
+  .invoice-line-row label:nth-child(2),
+  .invoice-line-row label:has(input[name="hsnCode"]),
+  .invoice-line-row label:has(input[name="gstPercent"]) { grid-column: 1 / -1; }
+  .invoice-line-row label:has(input[name="hsnCode"]) input { min-width: 0; }
+  .form-grid > .full { grid-column: auto; }
+  .backup-callout > button,
+  .backup-callout .primary { width: auto; max-width: 100%; }
+  .export-actions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+  .sidebar nav button { width: calc(100% - 16px); }
+  .table-wrap { margin-right: -2px; }
+}
+@media (max-width: 480px) {
+  .export-actions { grid-template-columns: 1fr; }
+  .backup-callout { align-items: flex-start; flex-direction: column; }
+  .primary,
+  .secondary,
+  .secondary-action,
+  .danger-button { min-height: var(--ui-control-height); }
+  .return-item-row { grid-template-columns: minmax(0, 1fr) 60px; }
+}
