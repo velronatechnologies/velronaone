@@ -4193,6 +4193,9 @@ tbody tr:hover {
 .product-feature-invoice {
   background: linear-gradient(145deg, #f8fbff, #fff 65%);
 }
+.product-feature-pos {
+  background: linear-gradient(145deg, #f3f7ff, #fff 72%);
+}
 .product-feature-gst {
   background: linear-gradient(145deg, #fff, #f8fbff);
 }
@@ -4209,6 +4212,7 @@ tbody tr:hover {
   background: linear-gradient(145deg, #f7faff, #fff 72%);
 }
 .product-invoice-mini,
+.product-pos-mini,
 .product-tax-mini,
 .product-payment-mini,
 .product-purchase-mini,
@@ -4219,6 +4223,15 @@ tbody tr:hover {
   margin-top: 24px;
   padding: 15px;
 }
+.product-pos-mini { color:#26354b; display:grid; gap:12px; }
+.product-pos-mini-top,.product-pos-mini>div:not(.product-pos-mini-top) { align-items:center; display:flex; justify-content:space-between; gap:10px; }
+.product-pos-mini-top { color:#71809a; font-size:10px; letter-spacing:.08em; }
+.product-pos-mini-top b { background:#e8f7f0; border-radius:20px; color:#16845a; font-size:9px; padding:4px 8px; }
+.product-pos-mini-scan { background:#f7f9fc; border:1px solid #e5eaf2; border-radius:7px; color:#64748b; padding:9px; }
+.product-pos-mini-scan i { color:#2a6bc9; font-style:normal; font-size:17px; }
+.product-pos-mini-scan kbd { background:#fff; border:1px solid #e2e7ee; border-radius:4px; font-size:9px; padding:2px 5px; }
+.product-pos-mini>div:not(.product-pos-mini-top) { font-size:11px; }
+.product-pos-mini>div:last-child b { color:#2a6bc9; font-size:10px; }
 .product-invoice-mini > div:first-child {
   align-items: center;
   border-bottom: 1px solid #eef1f5;

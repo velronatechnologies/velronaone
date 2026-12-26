@@ -437,6 +437,7 @@ function ProductLanding({
         <nav className="product-nav" aria-label="Product navigation">
           <a href="#features">Features</a>
           <a href="#billing">Billing &amp; GST</a>
+          <a href="#pos">Barcode POS</a>
           <a href="#inventory">Inventory &amp; stock</a>
           <a href="#purchasing">Purchases &amp; suppliers</a>
           <a href="#collections">Collections</a>
@@ -460,7 +461,8 @@ function ProductLanding({
             Velrona One brings suppliers, purchases, stock and billing into one
             workspace. Receive purchased products into stock, create GST-ready
             invoices from the same catalogue, and track what customers and
-            suppliers still owe.
+            suppliers still owe. At the counter, scan a barcode, take payment
+            and issue the same stock-linked invoice.
           </p>
           <div className="product-hero-actions">
             <button className="product-button product-button-dark" onClick={onCreateWorkspace}>
@@ -525,6 +527,7 @@ function ProductLanding({
       <section className="product-trust-strip" aria-label="Velrona One capabilities">
         <span>BUILT FOR EVERYDAY OPERATIONS</span>
         <div><i>✓</i> GST-ready invoices</div>
+        <div><i>✓</i> Barcode POS billing</div>
         <div><i>✓</i> Purchase-to-stock updates</div>
         <div><i>✓</i> Supplier balances</div>
         <div><i>✓</i> Customer outstanding &amp; collections</div>
@@ -547,6 +550,18 @@ function ProductLanding({
               <div><span>INVOICE</span><strong>INV-024</strong><em>ISSUED</em></div>
               <div><small>BILL TO</small><b>Meera Studio</b></div>
               <div className="product-invoice-total"><small>Balance due</small><strong>₹ 24,780.00</strong></div>
+            </div>
+          </article>
+          <article className="product-feature-card product-feature-pos" id="pos">
+            <span className="product-feature-icon">▥</span>
+            <p className="product-eyebrow">BARCODE &amp; POS BILLING</p>
+            <h3>Scan, collect and get back to the next customer.</h3>
+            <p>Search or scan a barcode or SKU, adjust quantities, take cash, UPI, card or split payment, and issue a GST invoice from your shared product catalogue.</p>
+            <div className="product-pos-mini">
+              <div className="product-pos-mini-top"><span>COUNTER BILL</span><b>READY</b></div>
+              <div className="product-pos-mini-scan"><i>▥</i><span>Scan barcode or SKU</span><kbd>Enter</kbd></div>
+              <div><span>Counter Widget · 2 pcs</span><strong>₹ 236.00</strong></div>
+              <div><span>Cash + UPI</span><b>Invoice · stock updated</b></div>
             </div>
           </article>
           <article className="product-feature-card product-feature-inventory" id="inventory">
@@ -623,17 +638,17 @@ function ProductLanding({
         <div className="product-workflow-heading">
           <p className="product-eyebrow">A SIMPLE WAY TO GET STARTED</p>
           <h2>Choose the tools that fit your work.</h2>
-          <p>Set up once, then use Billing, Inventory, Purchases, Supplier Management and Customer Collections in the same workspace.</p>
+          <p>Set up once, then use Billing, Barcode POS, Inventory, Purchases, Supplier Management and Customer Collections in the same workspace.</p>
         </div>
         <div className="product-steps">
           <article><span>01</span><div><h3>Add your company profile</h3><p>Enter your legal name, GST details and registered business address for your invoice profile.</p></div></article>
-          <article><span>02</span><div><h3>Open the tools you need</h3><p>Use Billing &amp; Invoicing, Inventory &amp; Stock, and Purchase &amp; Suppliers without changing workspaces.</p></div></article>
-          <article><span>03</span><div><h3>Keep stock and balances in sync</h3><p>Confirm purchases to receive stock, issue invoices to reduce it, then follow customer collections, overdue balances and supplier payables.</p></div></article>
+          <article><span>02</span><div><h3>Open the tools you need</h3><p>Use Billing &amp; Invoicing, Barcode POS, Inventory &amp; Stock, and Purchase &amp; Suppliers without changing workspaces.</p></div></article>
+          <article><span>03</span><div><h3>Keep stock and balances in sync</h3><p>Scan a barcode at the counter or issue an invoice, and both update the shared stock ledger. Then follow customer collections, overdue balances and supplier payables.</p></div></article>
         </div>
       </section>
 
       <section className="product-cta">
-        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Bring your daily business work together.</h2><p>Set up once, then manage invoices, inventory, purchases, suppliers and customer collections in one workspace.</p></div>
+        <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Bring your daily business work together.</h2><p>Set up once, then manage invoices, barcode counter sales, inventory, purchases, suppliers and customer collections in one workspace.</p></div>
         <div className="product-cta-actions"><button className="product-button product-button-light" onClick={onCreateWorkspace}>Create your workspace <span aria-hidden="true">→</span></button><button className="product-cta-signin" onClick={onSignIn}>Already have a workspace? Sign in</button></div>
         <span className="product-cta-orbit product-cta-orbit-one" /><span className="product-cta-orbit product-cta-orbit-two" />
       </section>
