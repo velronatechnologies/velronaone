@@ -18,6 +18,7 @@ import { ReturnsController } from "./returns";
 import { CommercialDocumentsController, PublicQuotationController } from "./orders";
 import { PosController } from "./pos";
 import { MoneyController } from "./money";
+import { BranchesController } from "./branches";
 import { query } from "./db";
 import {
   PlatformOrganizationController,
@@ -53,6 +54,7 @@ class HealthController {
     CommercialDocumentsController,
     PosController,
     MoneyController,
+    BranchesController,
     PublicQuotationController,
     WhatsAppController,
     WhatsAppContactController,

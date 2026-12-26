@@ -371,8 +371,8 @@ export class FinanceController {
           `
           INSERT INTO finance.invoices(organization_id,customer_id,number,currency,due_at,billing_period,sac_code,reverse_charge,
             discount_minor,taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,total_minor,
-            place_of_supply_state,supply_type,round_off_minor,total_words)
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21) RETURNING id`,
+            place_of_supply_state,supply_type,round_off_minor,total_words,branch_id)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22) RETURNING id`,
           [
             org,
             body.customerId,
@@ -395,6 +395,7 @@ export class FinanceController {
             totals.supplyType,
             totals.roundOffMinor,
             totals.totalWords,
+            req.principal.branchId,
           ],
         );
         await insertInvoiceLines(client, org, created.rows[0].id, totals.lines);
@@ -472,9 +473,10 @@ export class FinanceController {
         igst_rate_bps: number;
         paid_minor: string;
         sales_order_id: string | null;
+        branch_id: string;
       }>(
-        "SELECT id,number,customer_id,currency,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor,sales_order_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
-        [org, id],
+        "SELECT id,number,customer_id,currency,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor,sales_order_id,branch_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3) FOR UPDATE",
+        [org, id, req.principal.branchId],
       );
       const invoice = found.rows[0];
       if (!invoice) throw new NotFoundException("Invoice not found");
@@ -541,8 +543,8 @@ export class FinanceController {
           const oldQuantity = oldQuantities.get(productId) || 0;
           const newQuantity = newQuantities.get(productId) || 0;
           const balance = await client.query<{ stock: number }>(
-            "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
-            [org, productId],
+            "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2 AND branch_id=$3",
+            [org, productId, invoice.branch_id],
           );
           const projected = balance.rows[0].stock + oldQuantity - newQuantity;
           if (!allowNegative && projected < 0)
@@ -551,6 +553,7 @@ export class FinanceController {
         for (const [productId, quantity] of oldQuantities)
           await recordStockMovement(client, {
             organizationId: org,
+            branchId: invoice.branch_id,
             productId,
             quantityDelta: quantity,
             movementType: "invoice_edit_adjustment",
@@ -562,6 +565,7 @@ export class FinanceController {
         for (const [productId, quantity] of newQuantities)
           await recordStockMovement(client, {
             organizationId: org,
+            branchId: invoice.branch_id,
             productId,
             quantityDelta: -quantity,
             movementType: "invoice_edit_adjustment",
@@ -598,8 +602,8 @@ export class FinanceController {
         i.discount_minor,i.billing_period,i.sac_code,i.reverse_charge,i.place_of_supply_state,i.supply_type,i.round_off_minor,i.total_words,p.name AS customer
       FROM finance.invoices i JOIN core.parties p ON p.id=i.customer_id
       LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id) c ON c.invoice_id=i.id
-      WHERE i.organization_id=$1 ORDER BY i.created_at DESC`,
-        [req.principal.organizationId],
+      WHERE i.organization_id=$1 AND ($2::uuid IS NULL OR i.branch_id=$2) ORDER BY i.created_at DESC`,
+        [req.principal.organizationId,req.principal.branchId],
       )
     ).rows;
   }
@@ -613,13 +617,15 @@ export class FinanceController {
         `SELECT i.*, COALESCE(c.credited_minor,0) AS credited_minor,
       CASE WHEN i.paid_minor+COALESCE(c.credited_minor,0)>=i.total_minor AND COALESCE(c.credited_minor,0)>0 THEN 'credited'
            WHEN i.paid_minor>=i.total_minor THEN 'paid' ELSE i.status END AS status,
+      b.name AS branch_name,b.branch_type AS branch_type,b.address AS branch_address,b.state AS branch_state,b.gstin AS branch_gstin,b.phone AS branch_phone,
       p.name AS customer_name, p.email AS customer_email, p.phone_e164 AS customer_phone_e164,p.gstin AS customer_gstin,
       p.address_line1 AS customer_address_line1,p.address_line2 AS customer_address_line2,p.city AS customer_city,p.state AS customer_state,p.postal_code AS customer_postal_code,p.country_code AS customer_country_code,
       p.whatsapp_opt_in_at AS customer_whatsapp_opt_in_at
       FROM finance.invoices i JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
+      JOIN core.branches b ON b.organization_id=i.organization_id AND b.id=i.branch_id
       LEFT JOIN (SELECT invoice_id,SUM(total_minor) AS credited_minor FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id) c ON c.invoice_id=i.id
-      WHERE i.organization_id=$1 AND i.id=$2`,
-        [org, id],
+      WHERE i.organization_id=$1 AND i.id=$2 AND ($3::uuid IS NULL OR i.branch_id=$3)`,
+        [org, id, req.principal.branchId],
       )
     ).rows[0];
     if (!invoice) throw new NotFoundException("Invoice not found");
@@ -1041,15 +1047,15 @@ export class FinanceController {
         if (!product || !product.is_active)
           throw new ConflictException(`Product ${line.sku} is missing or inactive.`);
         const balance = await client.query<{ stock: number }>(
-          "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
-          [org, line.product_id],
+        "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2 AND branch_id=$3",
+          [org, line.product_id, req.principal.branchId],
         );
         const reservation = await client.query<{ reserved: number }>(
           `SELECT COALESCE(SUM(r.quantity_reserved),0)::integer reserved
            FROM inventory.stock_reservations r JOIN finance.sales_orders so
              ON so.organization_id=r.organization_id AND so.id=r.sales_order_id
-           WHERE r.organization_id=$1 AND r.product_id=$2 AND so.status IN('confirmed','partially_invoiced','on_hold')`,
-          [org,line.product_id],
+           WHERE r.organization_id=$1 AND r.product_id=$2 AND r.branch_id=$3 AND so.status IN('confirmed','partially_invoiced','on_hold')`,
+          [org,line.product_id,req.principal.branchId],
         );
         const available = balance.rows[0].stock - reservation.rows[0].reserved;
         if (!allowNegative && available < line.quantity)
@@ -1060,6 +1066,7 @@ export class FinanceController {
       for (const line of linkedProducts.rows)
         await recordStockMovement(client, {
           organizationId: org,
+          branchId: req.principal.branchId,
           productId: line.product_id,
           quantityDelta: -line.quantity,
           movementType: "sale",
@@ -1094,9 +1101,9 @@ export class FinanceController {
     if (!req.principal.canDeleteInvoices) throw new (require("@nestjs/common").ForbiddenException)("You do not have permission to cancel invoices.");
     const org = req.principal.organizationId;
     return transaction(async (client) => {
-      const found = await client.query<{ id: string; number: string; status: string; paid_minor: string; sales_order_id: string | null }>(
-        "SELECT id,number,status,paid_minor,sales_order_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
-        [org, id],
+      const found = await client.query<{ id: string; number: string; status: string; paid_minor: string; sales_order_id: string | null; branch_id: string }>(
+        "SELECT id,number,status,paid_minor,sales_order_id,branch_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3) FOR UPDATE",
+        [org, id, req.principal.branchId],
       );
       const invoice = found.rows[0];
       if (!invoice) throw new NotFoundException("Invoice not found");
@@ -1127,6 +1134,7 @@ export class FinanceController {
         for (const line of linkedProducts.rows)
           await recordStockMovement(client, {
             organizationId: org,
+            branchId: invoice.branch_id,
             productId: line.product_id,
             quantityDelta: line.quantity,
             movementType: "invoice_cancel_reversal",
@@ -1151,8 +1159,8 @@ export class FinanceController {
               const oldReserved=current.rows[0]?.quantity_reserved||0;
               let reserve=0;
               if(updatedLine.rows[0].product_id){
-                const stock=await client.query<{ stock:number }>("SELECT COALESCE(SUM(quantity_delta),0)::integer stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",[org,updatedLine.rows[0].product_id]);
-                const other=await client.query<{ reserved:number }>("SELECT COALESCE(SUM(quantity_reserved),0)::integer reserved FROM inventory.stock_reservations WHERE organization_id=$1 AND product_id=$2 AND sales_order_line_id<>$3",[org,updatedLine.rows[0].product_id,line.sales_order_line_id]);
+                const stock=await client.query<{ stock:number }>("SELECT COALESCE(SUM(quantity_delta),0)::integer stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2 AND branch_id=$3",[org,updatedLine.rows[0].product_id,invoice.branch_id]);
+                const other=await client.query<{ reserved:number }>("SELECT COALESCE(SUM(quantity_reserved),0)::integer reserved FROM inventory.stock_reservations WHERE organization_id=$1 AND product_id=$2 AND branch_id=$4 AND sales_order_line_id<>$3",[org,updatedLine.rows[0].product_id,line.sales_order_line_id,invoice.branch_id]);
                 reserve=Math.min(Math.max(0,updatedLine.rows[0].quantity-updatedLine.rows[0].invoiced_quantity),Math.max(0,Number(stock.rows[0].stock)-Number(other.rows[0].reserved)));
               }
               await client.query("UPDATE inventory.stock_reservations SET quantity_reserved=$3,quantity_shortfall=GREATEST(quantity_shortfall-GREATEST($3-quantity_reserved,0),0),updated_at=now() WHERE organization_id=$1 AND sales_order_line_id=$2",[org,line.sales_order_line_id,reserve]);
@@ -1237,14 +1245,16 @@ export class PublicInvoiceController {
       `SELECT i.id,i.number,i.status,i.currency,i.issued_at,i.due_at,i.total_minor,i.paid_minor,
         i.taxable_minor,i.cgst_rate_bps,i.cgst_minor,i.sgst_rate_bps,i.sgst_minor,i.igst_rate_bps,i.igst_minor,
         i.discount_minor,i.supply_type,i.place_of_supply_state,i.round_off_minor,i.total_words,
-        o.name AS organization_name,o.trade_name AS organization_trade_name,o.gstin AS organization_gstin,
-        o.billing_email AS organization_email,o.phone_e164 AS organization_phone,
-        o.address_line1 AS organization_address_line1,o.address_line2 AS organization_address_line2,
-        o.city AS organization_city,o.state AS organization_state,o.postal_code AS organization_postal_code,
+        o.name AS organization_name,o.trade_name AS organization_trade_name,b.name AS organization_branch_name,
+        COALESCE(NULLIF(b.gstin,''),o.gstin) AS organization_gstin,
+        o.billing_email AS organization_email,COALESCE(NULLIF(b.phone,''),o.phone_e164) AS organization_phone,
+        COALESCE(NULLIF(b.address,''),o.address_line1) AS organization_address_line1,o.address_line2 AS organization_address_line2,
+        o.city AS organization_city,COALESCE(NULLIF(b.state,''),o.state) AS organization_state,o.postal_code AS organization_postal_code,
         p.name AS customer_name,p.gstin AS customer_gstin,p.email AS customer_email,
         p.address_line1 AS customer_address_line1,p.address_line2 AS customer_address_line2,
         p.city AS customer_city,p.state AS customer_state,p.postal_code AS customer_postal_code
        FROM finance.invoices i JOIN core.organizations o ON o.id=i.organization_id
+       JOIN core.branches b ON b.organization_id=i.organization_id AND b.id=i.branch_id
        JOIN core.parties p ON p.organization_id=i.organization_id AND p.id=i.customer_id
        WHERE i.public_share_token_hash=$1 AND i.public_share_expires_at>now() AND i.status IN ('issued','paid')`,
       [hash],

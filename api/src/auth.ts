@@ -3,6 +3,7 @@ import {
   Body,
   CanActivate,
   ConflictException,
+  ForbiddenException,
   Controller,
   ExecutionContext,
   Get,
@@ -54,6 +55,10 @@ export type Principal = {
   platformAdmin: boolean;
   canViewCost: boolean;
   canDeleteInvoices: boolean;
+  branchId: string | null;
+  branchAccessIds: string[];
+  branchCanOperate: boolean;
+  allBranches: boolean;
 };
 export type AuthedRequest = Request & { principal: Principal };
 const tokenFor = (userId: string, organizationId: string) =>
@@ -127,6 +132,28 @@ export class AuthGuard implements CanActivate {
     ) {
       throw new UnauthorizedException("Membership or license is inactive");
     }
+    const requestedBranch = typeof req.headers["x-branch-id"] === "string" ? req.headers["x-branch-id"] : "";
+    const branchResult = await query<{id:string;is_default:boolean;can_operate:boolean}>(
+      `SELECT b.id,b.is_default,COALESCE(a.can_operate,false) can_operate
+       FROM core.branches b
+       LEFT JOIN core.user_branch_access a ON a.organization_id=b.organization_id AND a.branch_id=b.id AND a.user_id=$2
+       WHERE b.organization_id=$1 AND b.is_active AND (
+         $3::boolean OR a.can_view=true
+       ) ORDER BY b.is_default DESC,b.name`,
+      [claims.organizationId,claims.sub,["owner","admin","manager"].includes(membership.role)||platformAdmin],
+    );
+    const branchRows = branchResult.rows;
+    if (!branchRows.length) throw new ForbiddenException("No active branch is assigned to this workspace user.");
+    const allBranches = requestedBranch.toLowerCase() === "all";
+    if (allBranches && !["owner","admin","manager"].includes(membership.role) && !platformAdmin)
+      throw new ForbiddenException("You do not have permission to view all branches.");
+    if (allBranches && req.method !== "GET" && req.method !== "HEAD")
+      throw new ForbiddenException("Choose a single branch before making changes.");
+    const branch = allBranches ? null : branchRows.find((row)=>row.id===requestedBranch) || (!requestedBranch ? branchRows.find((row)=>row.is_default) || branchRows[0] : undefined);
+    if (!allBranches && !branch) throw new ForbiddenException("You do not have access to the selected branch.");
+    const permission = permissionFor(req.method,req.path);
+    if (branch && req.method !== "GET" && req.method !== "HEAD" && !branch.can_operate && permission !== "branch.manage" && permission !== "branch.assign_users")
+      throw new ForbiddenException("You have view-only access to this branch.");
     req.principal = {
       userId: claims.sub,
       organizationId: claims.organizationId,
@@ -134,8 +161,49 @@ export class AuthGuard implements CanActivate {
       platformAdmin,
       canViewCost: membership.can_view_cost || ["owner","admin"].includes(membership.role),
       canDeleteInvoices: membership.can_delete_invoices || ["owner","admin"].includes(membership.role),
+      branchId: branch?.id ?? null,
+      branchAccessIds: branchRows.map((row)=>row.id),
+      branchCanOperate: Boolean(branch?.can_operate) || ["owner","admin","manager"].includes(membership.role) || platformAdmin,
+      allBranches,
     };
-    const permission = permissionFor(req.method, req.path);
+    // A selected branch is a server-side scope, not only a UI preference.
+    // Guard document IDs centrally so routes cannot bypass branch isolation by
+    // replacing an ID in the URL.
+    if (!allBranches) {
+      const pathname = req.path.replace(/\/$/, "");
+      const branchScopedId =
+        pathname.match(/^\/finance\/invoices\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1] ||
+        pathname.match(/^\/purchases\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1] ||
+        pathname.match(/^\/quotations\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1] ||
+        pathname.match(/^\/sales-orders\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1] ||
+        pathname.match(/^\/pos\/bills\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1] ||
+        pathname.match(/^\/expenses\/([0-9a-f-]{36})$/i)?.[1] ||
+        pathname.match(/^\/money\/accounts\/([0-9a-f-]{36})(?:\/statement)?$/i)?.[1] ||
+        pathname.match(/^\/returns\/(?:sales|purchases)\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1] ||
+        pathname.match(/^\/branches\/transfers\/([0-9a-f-]{36})(?:\/.*)?$/i)?.[1];
+      if (branchScopedId) {
+        const table = pathname.startsWith("/finance/invoices/") ? "finance.invoices" :
+          pathname.startsWith("/purchases/") ? "finance.purchases" :
+          pathname.startsWith("/quotations/") ? "finance.quotations" :
+          pathname.startsWith("/sales-orders/") ? "finance.sales_orders" :
+          pathname.startsWith("/pos/bills/") ? "finance.pos_bills" :
+          pathname.startsWith("/expenses/") ? "finance.expenses" :
+          pathname.startsWith("/money/accounts/") ? "finance.money_accounts" :
+          pathname.startsWith("/returns/sales/") ? "finance.credit_notes" :
+          pathname.startsWith("/returns/purchases/") ? "finance.debit_notes" : "inventory.stock_transfers";
+        const match = await query<{ branch_id: string | null; from_branch_id?: string; to_branch_id?: string }>(
+          table === "inventory.stock_transfers"
+            ? `SELECT from_branch_id,to_branch_id FROM ${table} WHERE organization_id=$1 AND id=$2`
+            : `SELECT branch_id FROM ${table} WHERE organization_id=$1 AND id=$2`,
+          [claims.organizationId,branchScopedId],
+        );
+        const row = match.rows[0];
+        const allowed = row && (table === "inventory.stock_transfers"
+          ? [row.from_branch_id,row.to_branch_id].every((id)=>req.principal.branchAccessIds.includes(id!)) && req.principal.branchAccessIds.includes(req.principal.branchId!)
+          : req.principal.branchAccessIds.includes(row.branch_id!) && row.branch_id===req.principal.branchId);
+        if (row && !allowed) throw new ForbiddenException("You do not have access to this branch’s record.");
+      }
+    }
     if (permission) enforcePermission(req.principal.role, permission, req.principal);
     return true;
   }

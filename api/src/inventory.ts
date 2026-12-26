@@ -65,14 +65,15 @@ export class InventoryController {
           p.sale_price_minor,${req.principal.canViewCost ? "p.cost_price_minor," : ""}p.reorder_level,p.opening_stock,
           p.is_active,p.is_sample,p.created_at,
           COALESCE(SUM(m.quantity_delta),0)::integer AS stock_on_hand,
-          COALESCE((SELECT SUM(r.quantity_reserved) FROM inventory.stock_reservations r JOIN finance.sales_orders so ON so.organization_id=r.organization_id AND so.id=r.sales_order_id WHERE r.organization_id=p.organization_id AND r.product_id=p.id AND so.status IN('confirmed','partially_invoiced','on_hold')),0)::integer AS reserved_quantity,
-          (COALESCE(SUM(m.quantity_delta),0)-COALESCE((SELECT SUM(r.quantity_reserved) FROM inventory.stock_reservations r JOIN finance.sales_orders so ON so.organization_id=r.organization_id AND so.id=r.sales_order_id WHERE r.organization_id=p.organization_id AND r.product_id=p.id AND so.status IN('confirmed','partially_invoiced','on_hold')),0))::integer AS available_stock
+          COALESCE((SELECT SUM(r.quantity_reserved) FROM inventory.stock_reservations r JOIN finance.sales_orders so ON so.organization_id=r.organization_id AND so.id=r.sales_order_id WHERE r.organization_id=p.organization_id AND r.product_id=p.id AND ($2::uuid IS NULL OR r.branch_id=$2) AND so.status IN('confirmed','partially_invoiced','on_hold')),0)::integer AS reserved_quantity,
+          (COALESCE(SUM(m.quantity_delta),0)-COALESCE((SELECT SUM(r.quantity_reserved) FROM inventory.stock_reservations r JOIN finance.sales_orders so ON so.organization_id=r.organization_id AND so.id=r.sales_order_id WHERE r.organization_id=p.organization_id AND r.product_id=p.id AND ($2::uuid IS NULL OR r.branch_id=$2) AND so.status IN('confirmed','partially_invoiced','on_hold')),0))::integer AS available_stock,
+          COALESCE((SELECT jsonb_agg(jsonb_build_object('branch_id',bs.branch_id,'branch_name',b.name,'quantity_on_hand',bs.qty,'reserved_quantity',bs.reserved,'available_quantity',bs.qty-bs.reserved) ORDER BY b.name) FROM (SELECT m2.branch_id,COALESCE(SUM(m2.quantity_delta),0)::int qty,COALESCE((SELECT SUM(r2.quantity_reserved) FROM inventory.stock_reservations r2 WHERE r2.organization_id=p.organization_id AND r2.product_id=p.id AND r2.branch_id=m2.branch_id),0)::int reserved FROM inventory.stock_movements m2 WHERE m2.organization_id=p.organization_id AND m2.product_id=p.id AND m2.branch_id=ANY($3::uuid[]) GROUP BY m2.branch_id) bs JOIN core.branches b ON b.organization_id=p.organization_id AND b.id=bs.branch_id),'[]'::jsonb) AS branch_stock
          FROM inventory.products p
-         LEFT JOIN inventory.stock_movements m ON m.organization_id=p.organization_id AND m.product_id=p.id
+         LEFT JOIN inventory.stock_movements m ON m.organization_id=p.organization_id AND m.product_id=p.id AND ($2::uuid IS NULL OR m.branch_id=$2)
          WHERE p.organization_id=$1
          GROUP BY p.id
          ORDER BY p.is_active DESC,lower(p.name),p.sku`,
-        [req.principal.organizationId],
+        [req.principal.organizationId,req.principal.branchId,req.principal.branchAccessIds],
       )
     ).rows;
     return req.principal.canViewCost?rows:rows.map(({cost_price_minor:_hidden,...product})=>product);
@@ -88,10 +89,10 @@ export class InventoryController {
          FROM inventory.stock_movements m
          JOIN inventory.products p ON p.organization_id=m.organization_id AND p.id=m.product_id
          LEFT JOIN core.users u ON u.id=m.created_by
-         WHERE m.organization_id=$1
+         WHERE m.organization_id=$1 AND ($2::uuid IS NULL OR m.branch_id=$2)
          ORDER BY m.created_at DESC,m.id DESC
          LIMIT 200`,
-        [req.principal.organizationId],
+        [req.principal.organizationId,req.principal.branchId],
       )
     ).rows;
   }
@@ -171,6 +172,7 @@ export class InventoryController {
         if (openingStock > 0)
           await recordStockMovement(client, {
             organizationId: req.principal.organizationId,
+            branchId: req.principal.branchId,
             productId: product.id,
             quantityDelta: openingStock,
             movementType: "opening",
@@ -308,8 +310,8 @@ export class InventoryController {
       if (!product.rowCount) throw new NotFoundException("Product not found or inactive");
       const delta = direction === "in" ? quantity : -quantity;
       const current = await client.query<{ stock: number }>(
-        "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
-        [org, id],
+        "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2 AND branch_id=$3",
+        [org, id, req.principal.branchId],
       );
       const settings = await client.query<{ allow_negative_stock: boolean }>(
         "SELECT allow_negative_stock FROM core.organizations WHERE id=$1",
@@ -319,6 +321,7 @@ export class InventoryController {
         throw new ConflictException(`Stock out exceeds available stock. Available: ${current.rows[0].stock}; requested: ${quantity}.`);
       const movement = await recordStockMovement(client, {
         organizationId: org,
+        branchId: req.principal.branchId,
         productId: id,
         quantityDelta: delta,
         movementType,
@@ -373,6 +376,7 @@ export class InventoryController {
         );
         await recordStockMovement(client, {
           organizationId: org,
+          branchId: req.principal.branchId,
           productId: product.rows[0].id,
           quantityDelta: sample.stock,
           movementType: "opening",

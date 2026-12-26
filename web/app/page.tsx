@@ -3,7 +3,8 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import PosView from "./pos";
 import MoneyView from "./money";
-import { Button, SidebarItem } from "./ui";
+import BranchesView from "./branches";
+import { Button, Select, SidebarItem } from "./ui";
 
 declare global {
   interface Window {
@@ -261,6 +262,7 @@ type ReportBundle = Record<string, any>;
 type ImportField = { key:string; label:string; required?:boolean; aliases:string[]; instruction:string };
 type ImportHistory = {id:string;import_type:string;file_name:string;duplicate_mode:string;total_rows:number;success_count:number;skipped_count:number;error_count:number;created_at:string;imported_by:string|null};
 type MoneySummary = {cash_minor:string;bank_minor:string;upi_minor:string;expenses_month_minor:string;net_cash_flow_month_minor:string};
+type BranchOption = {id:string;name:string;code:string;branch_type:string;is_default:boolean;is_active:boolean;can_operate:boolean};
 type ImportValidationRow = {row:number;status:"insert"|"update"|"skip"|"error";message:string};
 const importFields:Record<string,ImportField[]> = {
   products:[
@@ -322,6 +324,7 @@ type Tab =
   | "reminders"
   | "reports"
   | "money"
+  | "branches"
   | "whatsapp"
   | "platform";
 const moduleTabs: { key: Tab; label: string }[] = [
@@ -344,6 +347,7 @@ const moduleTabs: { key: Tab; label: string }[] = [
   { key: "reminders", label: "Payment reminders" },
   { key: "reports", label: "GST reports" },
   { key: "money", label: "Expenses & day book" },
+  { key: "branches", label: "Branches & transfers" },
   { key: "whatsapp", label: "WhatsApp setup" },
 ];
 const navGroups: { label: string; items: Tab[] }[] = [
@@ -355,6 +359,7 @@ const navGroups: { label: string; items: Tab[] }[] = [
   { label: "INVENTORY", items: ["inventory"] },
   { label: "PURCHASING", items: ["purchases", "suppliers"] },
   { label: "FINANCE", items: ["receivables", "accounts", "reports", "core-reports", "money"] },
+  { label: "OPERATIONS", items: ["branches"] },
   { label: "WORKSPACE", items: ["imports", "team"] },
   { label: "INTEGRATIONS", items: ["whatsapp"] },
 ];
@@ -676,6 +681,8 @@ export default function Home() {
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>("checking");
   const [selectedModule, setSelectedModule] = useState<"billing" | "inventory" | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [branches,setBranches]=useState<BranchOption[]>([]);
+  const [selectedBranchId,setSelectedBranchId]=useState("");
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [inventoryProducts, setInventoryProducts] = useState<InventoryProduct[]>([]);
   const [inventoryMovements, setInventoryMovements] = useState<InventoryMovement[]>([]);
@@ -827,6 +834,7 @@ export default function Home() {
         headers: {
           ...(body ? { "content-type": "application/json" } : {}),
           ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+          ...(selectedBranchId ? { "x-branch-id": selectedBranchId } : {}),
         },
         body: body ? JSON.stringify(body) : undefined,
         cache: "no-store",
@@ -840,7 +848,7 @@ export default function Home() {
         );
       return data as T;
     },
-    [token],
+    [token,selectedBranchId],
   );
 
   const refresh = useCallback(async () => {
@@ -883,6 +891,7 @@ export default function Home() {
       principal,
       nextImportHistory,
       nextWorkspaces,
+      nextBranches,
     ] = await Promise.all([
       api<OrganizationProfile>("/auth/organization"),
       api<Account[]>("/finance/accounts").catch(()=>[]),
@@ -913,6 +922,7 @@ export default function Home() {
       api<{ platformAdmin: boolean; role:string; canViewCost:boolean; canDeleteInvoices:boolean }>("/auth/me"),
       api<ImportHistory[]>("/imports/history").catch(()=>[]),
       api<WorkspaceChoice[]>("/auth/workspaces").catch(()=>[]),
+      api<BranchOption[]>("/branches").catch(()=>[]),
     ]);
     const nextPlatformOrganizations = principal.platformAdmin
       ? await api<PlatformOrganization[]>("/platform/organizations")
@@ -958,7 +968,10 @@ export default function Home() {
     setWhatsAppConnection(whatsAppStatus);
     setImportHistory(nextImportHistory);
     setWorkspaces(nextWorkspaces);
-  }, [api, token]);
+    setBranches(nextBranches);
+    if(nextBranches.length && selectedBranchId && selectedBranchId!=="all" && !nextBranches.some(branch=>branch.id===selectedBranchId))setSelectedBranchId(nextBranches.find(branch=>branch.is_default)?.id||nextBranches[0].id);
+    if(nextBranches.length && !selectedBranchId){const stored=localStorage.getItem("velrona-one-current-branch");setSelectedBranchId(stored==="all"&&["owner","admin","manager"].includes(principal.role)?"all":nextBranches.some(branch=>branch.id===stored)?stored!:nextBranches.find(branch=>branch.is_default)?.id||nextBranches[0].id);}
+  }, [api, token, selectedBranchId]);
 
   const refreshPlatformModuleStatuses = useCallback(async () => {
     try {
@@ -1163,7 +1176,7 @@ export default function Home() {
   }
   async function loadCollectionReport(){setCollectionReport(await api<{rows:Record<string,unknown>[];by_mode:Record<string,number>;total_minor:number}>(`/finance/reports/collections?from=${collectionFrom}&to=${collectionTo}&paymentMode=${collectionMode}`));}
   async function updateMember(member:WorkspaceMember,field:"role"|"canViewCost"|"canDeleteInvoices"|"isActive",value:string|boolean){try{await api(`/workspace/members/${member.user_id}`,"PATCH",{[field]:value});await loadTeam();}catch(error){setMessage(error instanceof Error?error.message:"Could not update this member.");}}
-  async function switchWorkspace(organizationId:string){try{const result=await api<{token:string}>("/auth/switch-workspace","POST",{organizationId});localStorage.setItem("velrona_token",result.token);setToken(result.token);setSelected(null);setSelectedModule(null);setTab("overview");setOnboardingStep("checking");setMessage("");}catch(error){setMessage(error instanceof Error?error.message:"Could not switch workspace.");}}
+  async function switchWorkspace(organizationId:string){try{const result=await api<{token:string}>("/auth/switch-workspace","POST",{organizationId});localStorage.setItem("velrona_token",result.token);localStorage.removeItem("velrona-one-current-branch");setSelectedBranchId("");setToken(result.token);setSelected(null);setSelectedModule(null);setTab("overview");setOnboardingStep("checking");setMessage("");}catch(error){setMessage(error instanceof Error?error.message:"Could not switch workspace.");}}
   async function acceptWorkspaceInvite(event:FormEvent<HTMLFormElement>){event.preventDefault();const form=event.currentTarget,data=new FormData(form);void run(async()=>{const result=await api<{token:string}>("/auth/accept-invite","POST",{token:inviteToken,email:field(data,"email"),phoneE164:field(data,"phoneE164")||undefined,password:field(data,"password")},"");localStorage.setItem("velrona_token",result.token);history.replaceState({},"",window.location.pathname);setInviteToken("");setToken(result.token);setOnboardingStep("checking");form.reset();});}
 
   function openModule(module: "billing" | "inventory", startTab?: Tab) {
@@ -2285,6 +2298,7 @@ export default function Home() {
     if(item.key==="team")return roleIn("owner","admin");
     if(item.key==="core-reports"||item.key==="reports"||item.key==="accounts")return roleIn("owner","admin","manager","accountant");
     if(item.key==="money")return roleIn("owner","admin","manager","accountant");
+    if(item.key==="branches")return true;
     if(item.key==="whatsapp")return roleIn("owner","admin");
     return true;
   });
@@ -2542,6 +2556,7 @@ export default function Home() {
             )}
           </div>
           <div className="topbar-right">
+            {branches.length>0&&<div className="branch-topbar"><span>Branch</span><Select aria-label="Current branch" value={selectedBranchId||branches.find(b=>b.is_default)?.id||branches[0].id} onChange={event=>{const value=event.target.value;setSelectedBranchId(value);localStorage.setItem("velrona-one-current-branch",value);}}>{branches.map(branch=><option key={branch.id} value={branch.id}>{branch.name}</option>)}{["owner","admin","manager"].includes(permissions.role)&&<option value="all">All branches</option>}</Select></div>}
             <span className="status">
               <span /> All systems operational
             </span>
@@ -3545,6 +3560,7 @@ export default function Home() {
             if(type==="customer_receipt"){setSelectedCustomerId(id);setTab("receivables");return;}
             if(type==="expense"||type==="account_opening"||type==="cash_verification"){setTab("money");return;}
           }} />}
+          {tab === "branches" && <BranchesView api={api} role={permissions.role} currentBranchId={selectedBranchId==="all"?null:selectedBranchId||branches.find(b=>b.is_default)?.id||null} onNotice={setMessage} />}
           {tab === "inventory" && (
             <>
               <div className="stats-grid inventory-stats">
@@ -5627,6 +5643,12 @@ function NavIcon({ kind }: { kind: Tab }) {
       <>
         <rect x="3" y="4" width="18" height="16" rx="2" />
         <path d="M7 8h10M7 12h5M7 16h2M16 14v4M14 16h4" />
+      </>
+    ),
+    branches: (
+      <>
+        <path d="M3 20V8l9-5 9 5v12M3 8l9 5 9-5M12 13v7" />
+        <path d="M7 10.5v3M17 10.5v3M9 20v-4h6v4" />
       </>
     ),
     whatsapp: (

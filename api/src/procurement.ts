@@ -158,7 +158,7 @@ function qtyAndValue(lines: StoredLine[]) {
 }
 
 async function applyInventoryChange(client: PoolClient, options: {
-  organizationId: string; purchaseId: string; purchaseNumber: string; oldLines: StoredLine[]; newLines: StoredLine[];
+  organizationId: string; branchId: string | null; purchaseId: string; purchaseNumber: string; oldLines: StoredLine[]; newLines: StoredLine[];
   userId: string; movementType: "purchase" | "purchase_edit_adjustment" | "purchase_cancel_reversal";
 }) {
   const oldValues = qtyAndValue(options.oldLines);
@@ -180,13 +180,14 @@ async function applyInventoryChange(client: PoolClient, options: {
     const old = oldValues.get(productId) || { quantity: 0, valueMinor: 0 };
     const next = newValues.get(productId) || { quantity: 0, valueMinor: 0 };
     const delta = next.quantity - old.quantity;
-    const stockBefore = await currentStock(client, options.organizationId, productId);
+    const stockBefore = await currentStock(client, options.organizationId, productId, options.branchId);
     const stockAfter = stockBefore + delta;
     if (delta < 0 && !allowNegative && stockAfter < 0 && options.movementType !== "purchase_cancel_reversal")
       throw new ConflictException(`Cannot reduce this confirmed purchase: ${Math.abs(delta)} units would leave stock below zero. Available stock is ${stockBefore}.`);
     if (delta) {
       await recordStockMovement(client, {
         organizationId: options.organizationId,
+        branchId: options.branchId,
         productId,
         quantityDelta: delta,
         movementType: options.movementType,
@@ -340,13 +341,13 @@ export class ProcurementController {
        LEFT JOIN (SELECT organization_id,purchase_id,COUNT(*) AS line_count FROM finance.purchase_lines GROUP BY organization_id,purchase_id) lines
          ON lines.organization_id=x.organization_id AND lines.purchase_id=x.id
        LEFT JOIN finance.supplier_payment_allocations a ON a.organization_id=x.organization_id AND a.purchase_id=x.id
-       WHERE x.organization_id=$1 AND ($2::uuid IS NULL OR x.supplier_id=$2) AND ($3::text IS NULL OR x.status=$3)
+       WHERE x.organization_id=$1 AND ($7::uuid IS NULL OR x.branch_id=$7) AND ($2::uuid IS NULL OR x.supplier_id=$2) AND ($3::text IS NULL OR x.status=$3)
         AND ($4::date IS NULL OR x.purchase_date >= $4::date) AND ($5::date IS NULL OR x.purchase_date <= $5::date)
        GROUP BY x.id,p.name,lines.line_count HAVING ($6::text IS NULL OR
          CASE WHEN COALESCE(SUM(a.amount_minor),0)>=x.total_minor THEN 'paid'
          WHEN COALESCE(SUM(a.amount_minor),0)>0 THEN 'partial' ELSE 'unpaid' END=$6)
        ORDER BY x.purchase_date DESC,x.created_at DESC`,
-      [req.principal.organizationId,supplierId||null,status||null,from||null,to||null,paymentStatus||null],
+      [req.principal.organizationId,supplierId||null,status||null,from||null,to||null,paymentStatus||null,req.principal.branchId],
     )).rows;
   }
 
@@ -361,7 +362,7 @@ export class ProcurementController {
           WHEN COALESCE(SUM(a.amount_minor),0)>0 THEN 'partial' ELSE 'unpaid' END AS payment_status
        FROM finance.purchases x JOIN core.parties p ON p.organization_id=x.organization_id AND p.id=x.supplier_id
        LEFT JOIN finance.supplier_payment_allocations a ON a.organization_id=x.organization_id AND a.purchase_id=x.id
-       WHERE x.organization_id=$1 AND x.id=$2 GROUP BY x.id,p.name,p.gstin,p.state`, [org,id],
+       WHERE x.organization_id=$1 AND x.id=$2 AND ($3::uuid IS NULL OR x.branch_id=$3) GROUP BY x.id,p.name,p.gstin,p.state`, [org,id,req.principal.branchId],
     )).rows[0];
     if (!header) throw new NotFoundException("Purchase not found.");
     const lines = (await query(
@@ -387,15 +388,15 @@ export class ProcurementController {
         const totals = computeTotals(body,context,products);
         const created = await client.query<{ id: string }>(
           `INSERT INTO finance.purchases(organization_id,supplier_id,number,supplier_invoice_number,status,currency,purchase_date,due_date,
-            subtotal_minor,discount_minor,taxable_minor,cgst_minor,sgst_minor,igst_minor,round_off_minor,total_minor,supply_type,created_by,confirmed_at)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,CASE WHEN $5='confirmed' THEN now() END) RETURNING id`,
+            subtotal_minor,discount_minor,taxable_minor,cgst_minor,sgst_minor,igst_minor,round_off_minor,total_minor,supply_type,branch_id,created_by,confirmed_at)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,CASE WHEN $5='confirmed' THEN now() END) RETURNING id`,
           [org,body.supplierId,body.number!.trim(),body.supplierInvoiceNumber?.trim()||null,status,body.currency||"INR",body.purchaseDate,
             body.dueDate||body.purchaseDate,totals.subtotalMinor,totals.discountMinor,totals.taxableMinor,totals.cgstMinor,totals.sgstMinor,
-            totals.igstMinor,totals.roundOffMinor,totals.totalMinor,totals.supplyType,req.principal.userId],
+            totals.igstMinor,totals.roundOffMinor,totals.totalMinor,totals.supplyType,req.principal.branchId,req.principal.userId],
         );
         const purchaseId = created.rows[0].id;
         await insertLines(client,org,purchaseId,body,products,totals);
-        if (status === "confirmed") await applyInventoryChange(client,{organizationId:org,purchaseId,purchaseNumber:body.number!.trim(),oldLines:[],
+        if (status === "confirmed") await applyInventoryChange(client,{organizationId:org,branchId:req.principal.branchId,purchaseId,purchaseNumber:body.number!.trim(),oldLines:[],
           newLines:await storedLines(client,org,purchaseId),userId:req.principal.userId,movementType:"purchase"});
         await audit(client,org,req.principal.userId,"purchase_created",purchaseId,{status,number:body.number});
         return { id:purchaseId,number:body.number!.trim(),status,...totals };
@@ -417,7 +418,7 @@ export class ProcurementController {
     try {
       return await transaction(async (client) => {
         const current = await client.query<{ id:string;supplier_id:string;number:string;status:string;currency:string;purchase_date:string;due_date:string;supplier_invoice_number:string|null;discount_minor:string }>(
-          "SELECT id,supplier_id,number,status,currency,purchase_date,due_date,supplier_invoice_number,discount_minor FROM finance.purchases WHERE organization_id=$1 AND id=$2 FOR UPDATE",[org,id]);
+          "SELECT id,supplier_id,number,status,currency,purchase_date,due_date,supplier_invoice_number,discount_minor FROM finance.purchases WHERE organization_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3) FOR UPDATE",[org,id,req.principal.branchId]);
         if (!current.rowCount) throw new NotFoundException("Purchase not found.");
         const previous = current.rows[0];
         if (!["draft","confirmed","posted"].includes(previous.status)) throw new ConflictException("Cancelled purchases cannot be edited.");
@@ -449,7 +450,7 @@ export class ProcurementController {
         );
         await client.query("DELETE FROM finance.purchase_lines WHERE organization_id=$1 AND purchase_id=$2",[org,id]);
         await insertLines(client,org,id,input,products,totals);
-        if (activePurchase(previous.status)) await applyInventoryChange(client,{organizationId:org,purchaseId,purchaseNumber:input.number!,oldLines,
+        if (activePurchase(previous.status)) await applyInventoryChange(client,{organizationId:org,branchId:req.principal.branchId,purchaseId,purchaseNumber:input.number!,oldLines,
           newLines:await storedLines(client,org,id),userId:req.principal.userId,movementType:"purchase_edit_adjustment"});
         const updated=await client.query(
           `UPDATE finance.purchases SET supplier_id=$3,number=$4,supplier_invoice_number=$5,purchase_date=$6,due_date=$7,
@@ -472,12 +473,12 @@ export class ProcurementController {
   async confirmPurchase(@Req() req: AuthedRequest,@Param("id") id: string) {
     if (!uuid(id)) throw new BadRequestException("Invalid purchase ID.");
     return transaction(async (client) => {
-      const found=await client.query<{id:string;number:string;status:string}>("SELECT id,number,status FROM finance.purchases WHERE organization_id=$1 AND id=$2 FOR UPDATE",[req.principal.organizationId,id]);
+      const found=await client.query<{id:string;number:string;status:string}>("SELECT id,number,status FROM finance.purchases WHERE organization_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3) FOR UPDATE",[req.principal.organizationId,id,req.principal.branchId]);
       if(!found.rowCount)throw new NotFoundException("Purchase not found.");
       const purchase=found.rows[0];
       if(activePurchase(purchase.status))return {id,status:"confirmed",alreadyConfirmed:true};
       if(purchase.status!=="draft")throw new ConflictException("Only draft purchases can be confirmed.");
-      await applyInventoryChange(client,{organizationId:req.principal.organizationId,purchaseId:id,purchaseNumber:purchase.number,oldLines:[],
+      await applyInventoryChange(client,{organizationId:req.principal.organizationId,branchId:req.principal.branchId,purchaseId:id,purchaseNumber:purchase.number,oldLines:[],
         newLines:await storedLines(client,req.principal.organizationId,id),userId:req.principal.userId,movementType:"purchase"});
       await client.query("UPDATE finance.purchases SET status='confirmed',confirmed_at=now(),cancelled_at=NULL WHERE organization_id=$1 AND id=$2",[req.principal.organizationId,id]);
       await audit(client,req.principal.organizationId,req.principal.userId,"purchase_confirmed",id,{});
@@ -489,12 +490,12 @@ export class ProcurementController {
   async cancelPurchase(@Req() req: AuthedRequest,@Param("id") id: string) {
     if (!uuid(id)) throw new BadRequestException("Invalid purchase ID.");
     return transaction(async (client) => {
-      const found=await client.query<{id:string;number:string;status:string}>("SELECT id,number,status FROM finance.purchases WHERE organization_id=$1 AND id=$2 FOR UPDATE",[req.principal.organizationId,id]);
+      const found=await client.query<{id:string;number:string;status:string}>("SELECT id,number,status FROM finance.purchases WHERE organization_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3) FOR UPDATE",[req.principal.organizationId,id,req.principal.branchId]);
       if(!found.rowCount)throw new NotFoundException("Purchase not found.");
       const purchase=found.rows[0];
       if(purchase.status==="cancelled"||purchase.status==="void")return {id,status:"cancelled",alreadyCancelled:true};
       const oldLines=await storedLines(client,req.principal.organizationId,id);
-      if(activePurchase(purchase.status))await applyInventoryChange(client,{organizationId:req.principal.organizationId,purchaseId:id,purchaseNumber:purchase.number,
+      if(activePurchase(purchase.status))await applyInventoryChange(client,{organizationId:req.principal.organizationId,branchId:req.principal.branchId,purchaseId:id,purchaseNumber:purchase.number,
         oldLines,newLines:[],userId:req.principal.userId,movementType:"purchase_cancel_reversal"});
       await client.query("UPDATE finance.purchases SET status='cancelled',cancelled_at=now() WHERE organization_id=$1 AND id=$2",[req.principal.organizationId,id]);
       await audit(client,req.principal.organizationId,req.principal.userId,"purchase_cancelled",id,{reversed:activePurchase(purchase.status)});
@@ -509,14 +510,14 @@ export class ProcurementController {
     const supplier=(await query("SELECT id,name,contact_person,email,phone_e164,gstin,address_line1,address_line2,city,state,postal_code,country_code,notes,opening_balance_minor FROM core.parties WHERE organization_id=$1 AND id=$2 AND kind='vendor'",[org,id])).rows[0];
     if(!supplier)throw new NotFoundException("Supplier not found.");
     const [purchases,payments,returns,refunds]=await Promise.all([
-      query("SELECT id,number,purchase_date AS date,total_minor AS amount_minor,'purchase' AS type,status FROM finance.purchases WHERE organization_id=$1 AND supplier_id=$2 AND status IN ('confirmed','posted','draft','cancelled','void')",[org,id]),
+      query("SELECT id,number,purchase_date AS date,total_minor AS amount_minor,'purchase' AS type,status FROM finance.purchases WHERE organization_id=$1 AND supplier_id=$2 AND ($3::uuid IS NULL OR branch_id=$3) AND status IN ('confirmed','posted','draft','cancelled','void')",[org,id,req.principal.branchId]),
       query(`SELECT sp.id,sp.reference,sp.paid_at AS date,sp.amount_minor,'payment' AS type,sp.payment_mode,
         (SELECT a.purchase_id FROM finance.supplier_payment_allocations a
          WHERE a.organization_id=sp.organization_id AND a.payment_id=sp.id
          ORDER BY a.created_at LIMIT 1) AS purchase_id,sp.notes
-       FROM finance.supplier_payments sp WHERE sp.organization_id=$1 AND sp.supplier_id=$2`,[org,id]),
-      query("SELECT id,number,created_at::date AS date,total_minor AS amount_minor,'purchase_return' AS type,status FROM finance.debit_notes WHERE organization_id=$1 AND supplier_id=$2",[org,id]),
-      query(`SELECT r.id,r.reference,r.paid_at AS date,r.amount_minor,'supplier_refund' AS type,r.payment_mode FROM finance.return_refunds r JOIN finance.debit_notes d ON d.organization_id=r.organization_id AND d.id=r.document_id WHERE r.organization_id=$1 AND d.supplier_id=$2 AND r.document_type='debit_note' AND r.direction='in'`,[org,id]),
+       FROM finance.supplier_payments sp WHERE sp.organization_id=$1 AND sp.supplier_id=$2 AND ($3::uuid IS NULL OR sp.branch_id=$3)`,[org,id,req.principal.branchId]),
+      query("SELECT id,number,created_at::date AS date,total_minor AS amount_minor,'purchase_return' AS type,status FROM finance.debit_notes WHERE organization_id=$1 AND supplier_id=$2 AND ($3::uuid IS NULL OR branch_id=$3)",[org,id,req.principal.branchId]),
+      query(`SELECT r.id,r.reference,r.paid_at AS date,r.amount_minor,'supplier_refund' AS type,r.payment_mode FROM finance.return_refunds r JOIN finance.debit_notes d ON d.organization_id=r.organization_id AND d.id=r.document_id WHERE r.organization_id=$1 AND d.supplier_id=$2 AND r.document_type='debit_note' AND r.direction='in' AND ($3::uuid IS NULL OR r.branch_id=$3)`,[org,id,req.principal.branchId]),
     ]);
     const allocations=await query("SELECT payment_id,purchase_id,amount_minor FROM finance.supplier_payment_allocations WHERE organization_id=$1 AND supplier_id=$2",[org,id]);
     const purchased=purchases.rows.filter((row)=>activePurchase(row.status)).reduce((sum,row)=>sum+Number(row.amount_minor),0);
@@ -536,8 +537,8 @@ export class ProcurementController {
         COALESCE(SUM(a.amount_minor),0)::text AS allocated_minor
        FROM finance.supplier_payments sp JOIN core.parties p ON p.organization_id=sp.organization_id AND p.id=sp.supplier_id
        LEFT JOIN finance.supplier_payment_allocations a ON a.organization_id=sp.organization_id AND a.payment_id=sp.id
-       WHERE sp.organization_id=$1 AND ($2::uuid IS NULL OR sp.supplier_id=$2)
-       GROUP BY sp.id,p.name ORDER BY sp.paid_at DESC,sp.created_at DESC`,[req.principal.organizationId,supplierId||null],
+       WHERE sp.organization_id=$1 AND ($2::uuid IS NULL OR sp.supplier_id=$2) AND ($3::uuid IS NULL OR sp.branch_id=$3)
+       GROUP BY sp.id,p.name ORDER BY sp.paid_at DESC,sp.created_at DESC`,[req.principal.organizationId,supplierId||null,req.principal.branchId],
     )).rows;
   }
 
@@ -561,9 +562,9 @@ export class ProcurementController {
         if(Number(body.amountMinor)>Number(purchase.rows[0].total_minor)-Number(allocated.rows[0].amount_minor))throw new BadRequestException("Payment allocation exceeds the purchase balance.");
       }
       const created=await client.query<{id:string;supplier_id:string;amount_minor:string;payment_mode:string;reference:string;paid_at:string}>(
-        `INSERT INTO finance.supplier_payments(organization_id,supplier_id,amount_minor,payment_mode,reference,paid_at,notes,created_by)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,supplier_id,amount_minor,payment_mode,reference,paid_at`,
-        [req.principal.organizationId,body.supplierId,body.amountMinor,body.paymentMode,body.reference!.trim(),body.paidAt,body.notes?.trim()||null,req.principal.userId]);
+        `INSERT INTO finance.supplier_payments(organization_id,branch_id,supplier_id,amount_minor,payment_mode,reference,paid_at,notes,created_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,supplier_id,amount_minor,payment_mode,reference,paid_at`,
+        [req.principal.organizationId,req.principal.branchId,body.supplierId,body.amountMinor,body.paymentMode,body.reference!.trim(),body.paidAt,body.notes?.trim()||null,req.principal.userId]);
       if(body.purchaseId)await client.query(
         "INSERT INTO finance.supplier_payment_allocations(organization_id,supplier_id,payment_id,purchase_id,amount_minor) VALUES($1,$2,$3,$4,$5)",
         [req.principal.organizationId,body.supplierId,created.rows[0].id,body.purchaseId,body.amountMinor]);

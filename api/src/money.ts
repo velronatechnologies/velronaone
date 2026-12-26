@@ -66,8 +66,8 @@ export class MoneyController {
   async accounts(@Req() req: AuthedRequest) {
     return (
       await query(
-        `SELECT a.id,a.name,a.account_type,a.is_default,a.is_active,a.opening_balance_minor,a.opening_date,COALESCE(SUM(CASE WHEN m.direction='in' THEN m.amount_minor ELSE -m.amount_minor END),0)::text balance_minor FROM finance.money_accounts a LEFT JOIN finance.money_movements m ON m.organization_id=a.organization_id AND m.account_id=a.id WHERE a.organization_id=$1 GROUP BY a.id ORDER BY a.account_type,a.is_default DESC,a.name`,
-        [org(req)],
+        `SELECT a.id,a.name,a.account_type,a.is_default,a.is_active,a.opening_balance_minor,a.opening_date,COALESCE(SUM(CASE WHEN m.direction='in' THEN m.amount_minor ELSE -m.amount_minor END),0)::text balance_minor FROM finance.money_accounts a LEFT JOIN finance.money_movements m ON m.organization_id=a.organization_id AND m.account_id=a.id WHERE a.organization_id=$1 AND ($2::uuid IS NULL OR a.branch_id=$2) GROUP BY a.id ORDER BY a.account_type,a.is_default DESC,a.name`,
+        [org(req),req.principal.branchId],
       )
     ).rows;
   }
@@ -96,9 +96,10 @@ export class MoneyController {
       const id = randomUUID(),
         code = `${body.accountType!.toUpperCase()}-${id.slice(0, 8).toUpperCase()}`;
       const result = await client.query(
-        `INSERT INTO finance.money_accounts(organization_id,code,name,account_type,opening_balance_minor,opening_date,created_by) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,name,account_type,is_default,is_active,opening_balance_minor,opening_date`,
+        `INSERT INTO finance.money_accounts(organization_id,branch_id,code,name,account_type,opening_balance_minor,opening_date,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,account_type,is_default,is_active,opening_balance_minor,opening_date`,
         [
           org(req),
+          req.principal.branchId,
           code,
           body.name!.trim(),
           body.accountType,
@@ -238,8 +239,8 @@ export class MoneyController {
       );
     return (
       await query(
-        `SELECT e.id,e.expense_date,e.amount_minor,e.paid_to,e.payment_mode,e.bill_reference,e.notes,e.vendor_gstin,e.taxable_minor,e.cgst_minor,e.sgst_minor,e.igst_minor,e.account_id,a.name account_name,e.category_id,c.name category,e.created_by,e.created_at,e.updated_at FROM finance.expenses e JOIN finance.money_accounts a ON a.organization_id=e.organization_id AND a.id=e.account_id JOIN finance.expense_categories c ON c.organization_id=e.organization_id AND c.id=e.category_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date AND($4::uuid IS NULL OR e.category_id=$4) AND($5::uuid IS NULL OR e.account_id=$5) ORDER BY e.expense_date DESC,e.created_at DESC`,
-        [org(req), start, end, categoryId || null, accountId || null],
+        `SELECT e.id,e.expense_date,e.amount_minor,e.paid_to,e.payment_mode,e.bill_reference,e.notes,e.vendor_gstin,e.taxable_minor,e.cgst_minor,e.sgst_minor,e.igst_minor,e.account_id,a.name account_name,e.category_id,c.name category,e.created_by,e.created_at,e.updated_at FROM finance.expenses e JOIN finance.money_accounts a ON a.organization_id=e.organization_id AND a.id=e.account_id JOIN finance.expense_categories c ON c.organization_id=e.organization_id AND c.id=e.category_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date AND($4::uuid IS NULL OR e.category_id=$4) AND($5::uuid IS NULL OR e.account_id=$5) AND($6::uuid IS NULL OR e.branch_id=$6) ORDER BY e.expense_date DESC,e.created_at DESC`,
+        [org(req), start, end, categoryId || null, accountId || null, req.principal.branchId],
       )
     ).rows;
   }
@@ -248,7 +249,7 @@ export class MoneyController {
   async createExpense(@Req() req: AuthedRequest, @Body() body: ExpenseBody) {
     this.validateExpense(body);
     return transaction(async (client) => {
-      await this.assertAccount(client, org(req), body.accountId!);
+      await this.assertAccount(client, org(req), body.accountId!, req.principal.branchId);
       await this.assertCategory(client, org(req), body.categoryId!);
       const result = await client.query(
         `INSERT INTO finance.expenses(organization_id,category_id,account_id,expense_date,amount_minor,paid_to,payment_mode,bill_reference,notes,vendor_gstin,taxable_minor,cgst_minor,sgst_minor,igst_minor,created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
@@ -305,7 +306,7 @@ export class MoneyController {
       ).rows[0];
       if (!current)
         throw new NotFoundException("Expense not found in this workspace.");
-      await this.assertAccount(client, org(req), body.accountId!);
+      await this.assertAccount(client, org(req), body.accountId!, req.principal.branchId);
       await this.assertCategory(client, org(req), body.categoryId!);
       const result = await client.query(
         `UPDATE finance.expenses SET category_id=$3,account_id=$4,expense_date=$5,amount_minor=$6,paid_to=$7,payment_mode=$8,bill_reference=$9,notes=$10,vendor_gstin=$11,taxable_minor=$12,cgst_minor=$13,sgst_minor=$14,igst_minor=$15,updated_by=$16,updated_at=now() WHERE organization_id=$1 AND id=$2 RETURNING *`,
@@ -391,19 +392,12 @@ export class MoneyController {
       throw new BadRequestException("Movement type filter is invalid.");
     const organizationId = org(req);
     const summaries = await query(
-      `SELECT a.id,a.name,a.account_type,(COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<$2::date AND m.direction='in'),0)-COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<$2::date AND m.direction='out'),0))::text opening_minor,COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on BETWEEN $2::date AND $3::date AND m.direction='in'),0)::text money_in_minor,COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on BETWEEN $2::date AND $3::date AND m.direction='out'),0)::text money_out_minor,(COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<=$3::date AND m.direction='in'),0)-COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<=$3::date AND m.direction='out'),0))::text closing_minor FROM finance.money_accounts a LEFT JOIN finance.money_movements m ON m.organization_id=a.organization_id AND m.account_id=a.id WHERE a.organization_id=$1 AND a.is_active AND($4::uuid IS NULL OR a.id=$4) GROUP BY a.id ORDER BY a.account_type,a.name`,
-      [organizationId, start, end, accountId || null],
+      `SELECT a.id,a.name,a.account_type,(COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<$2::date AND m.direction='in'),0)-COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<$2::date AND m.direction='out'),0))::text opening_minor,COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on BETWEEN $2::date AND $3::date AND m.direction='in'),0)::text money_in_minor,COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on BETWEEN $2::date AND $3::date AND m.direction='out'),0)::text money_out_minor,(COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<=$3::date AND m.direction='in'),0)-COALESCE(SUM(m.amount_minor) FILTER(WHERE m.occurred_on<=$3::date AND m.direction='out'),0))::text closing_minor FROM finance.money_accounts a LEFT JOIN finance.money_movements m ON m.organization_id=a.organization_id AND m.account_id=a.id WHERE a.organization_id=$1 AND a.is_active AND($4::uuid IS NULL OR a.id=$4) AND($5::uuid IS NULL OR a.branch_id=$5) GROUP BY a.id ORDER BY a.account_type,a.name`,
+      [organizationId, start, end, accountId || null, req.principal.branchId],
     );
     const rows = await query(
-      `WITH ordered AS(SELECT m.*,a.name account_name,a.account_type,SUM(CASE WHEN m.direction='in' THEN m.amount_minor ELSE -m.amount_minor END) OVER(PARTITION BY m.account_id ORDER BY m.occurred_on,m.created_at,m.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::text running_balance_minor FROM finance.money_movements m JOIN finance.money_accounts a ON a.organization_id=m.organization_id AND a.id=m.account_id WHERE m.organization_id=$1 AND m.occurred_on<=$3::date AND($4::uuid IS NULL OR m.account_id=$4)) SELECT ordered.id,ordered.account_id,ordered.account_name,ordered.account_type,ordered.movement_type,ordered.direction,ordered.amount_minor,ordered.occurred_on,ordered.reference,ordered.source_type,ordered.source_id,ordered.transfer_id,ordered.actor_user_id,ordered.running_balance_minor,CASE WHEN ordered.source_type='invoice_payment' THEN 'invoice' WHEN ordered.source_type='customer_receipt' THEN 'customer_receipt' WHEN ordered.source_type='supplier_payment' THEN 'supplier' WHEN ordered.source_type='return_refund' THEN rr.document_type WHEN ordered.source_type='expense' THEN 'expense' ELSE ordered.source_type END source_document_type,COALESCE(pay.invoice_id,receipt.customer_id,sup.supplier_id,rr.document_id,ordered.source_id) source_document_id FROM ordered LEFT JOIN finance.payments pay ON pay.organization_id=$6 AND ordered.source_type='invoice_payment' AND pay.id=ordered.source_id LEFT JOIN finance.customer_receipts receipt ON receipt.organization_id=$6 AND ordered.source_type='customer_receipt' AND receipt.id=ordered.source_id LEFT JOIN finance.supplier_payments sup ON sup.organization_id=$6 AND ordered.source_type='supplier_payment' AND sup.id=ordered.source_id LEFT JOIN finance.return_refunds rr ON rr.organization_id=$6 AND ordered.source_type='return_refund' AND rr.id=ordered.source_id WHERE ordered.occurred_on >= $2::date AND($5::text IS NULL OR ordered.movement_type=$5) ORDER BY ordered.occurred_on DESC,ordered.created_at DESC,ordered.id DESC`,
-      [
-        organizationId,
-        start,
-        end,
-        accountId || null,
-        type || null,
-        organizationId,
-      ],
+      `WITH ordered AS(SELECT m.*,a.name account_name,a.account_type,SUM(CASE WHEN m.direction='in' THEN m.amount_minor ELSE -m.amount_minor END) OVER(PARTITION BY m.account_id ORDER BY m.occurred_on,m.created_at,m.id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)::text running_balance_minor FROM finance.money_movements m JOIN finance.money_accounts a ON a.organization_id=m.organization_id AND a.id=m.account_id WHERE m.organization_id=$1 AND m.occurred_on<=$3::date AND($4::uuid IS NULL OR m.account_id=$4) AND($7::uuid IS NULL OR m.branch_id=$7)) SELECT ordered.id,ordered.account_id,ordered.account_name,ordered.account_type,ordered.movement_type,ordered.direction,ordered.amount_minor,ordered.occurred_on,ordered.reference,ordered.source_type,ordered.source_id,ordered.transfer_id,ordered.actor_user_id,ordered.running_balance_minor,CASE WHEN ordered.source_type='invoice_payment' THEN 'invoice' WHEN ordered.source_type='customer_receipt' THEN 'customer_receipt' WHEN ordered.source_type='supplier_payment' THEN 'supplier' WHEN ordered.source_type='return_refund' THEN rr.document_type WHEN ordered.source_type='expense' THEN 'expense' ELSE ordered.source_type END source_document_type,COALESCE(pay.invoice_id,receipt.customer_id,sup.supplier_id,rr.document_id,ordered.source_id) source_document_id FROM ordered LEFT JOIN finance.payments pay ON pay.organization_id=$6 AND ordered.source_type='invoice_payment' AND pay.id=ordered.source_id LEFT JOIN finance.customer_receipts receipt ON receipt.organization_id=$6 AND ordered.source_type='customer_receipt' AND receipt.id=ordered.source_id LEFT JOIN finance.supplier_payments sup ON sup.organization_id=$6 AND ordered.source_type='supplier_payment' AND sup.id=ordered.source_id LEFT JOIN finance.return_refunds rr ON rr.organization_id=$6 AND ordered.source_type='return_refund' AND rr.id=ordered.source_id WHERE ordered.occurred_on >= $2::date AND($5::text IS NULL OR ordered.movement_type=$5) ORDER BY ordered.occurred_on DESC,ordered.created_at DESC,ordered.id DESC`,
+      [organizationId,start,end,accountId||null,type||null,organizationId,req.principal.branchId],
     );
     return { from: start, to: end, accounts: summaries.rows, rows: rows.rows };
   }
@@ -743,7 +737,7 @@ export class MoneyController {
   ) {
     this.validateRecurring(body);
     return transaction(async (client) => {
-      await this.assertAccount(client, org(req), body.accountId!);
+      await this.assertAccount(client, org(req), body.accountId!, req.principal.branchId);
       await this.assertCategory(client, org(req), body.categoryId!);
       const id = randomUUID();
       const result = await client.query(
@@ -903,12 +897,13 @@ export class MoneyController {
     client: PoolClient,
     organizationId: string,
     id: string,
+    branchId: string | null,
   ) {
     if (
       !(
         await client.query(
-          "SELECT 1 FROM finance.money_accounts WHERE organization_id=$1 AND id=$2 AND is_active",
-          [organizationId, id],
+          "SELECT 1 FROM finance.money_accounts WHERE organization_id=$1 AND id=$2 AND is_active AND ($3::uuid IS NULL OR branch_id=$3)",
+          [organizationId, id, branchId],
         )
       ).rowCount
     )
@@ -954,7 +949,7 @@ export class MoneyController {
     reference: string,
   ) {
     return transaction(async (client) => {
-      await this.assertAccount(client, org(req), accountId);
+      await this.assertAccount(client, org(req), accountId, req.principal.branchId);
       if (
         type === "owner_drawing" &&
         amount > (await this.balanceAt(client, org(req), accountId, date))

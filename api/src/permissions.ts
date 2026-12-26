@@ -11,17 +11,19 @@ export type Permission =
   | "reports.sales" | "reports.profit" | "reports.gst" | "reports.export"
   | "settings.users" | "settings.workspace" | "settings.import" | "settings.backup" | "records.delete"
   | "money.accounts.view" | "money.accounts.manage" | "money.transfer" | "money.verify"
-  | "expenses.view" | "expenses.create" | "expenses.edit" | "expenses.delete";
+  | "expenses.view" | "expenses.create" | "expenses.edit" | "expenses.delete"
+  | "branch.view" | "branch.view_all" | "branch.manage" | "branch.assign_users"
+  | "stock_transfer.create" | "stock_transfer.dispatch" | "stock_transfer.receive" | "stock_transfer.cancel_dispatched";
 
-const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete","money.accounts.view","money.accounts.manage","money.transfer","money.verify","expenses.view","expenses.create","expenses.edit","expenses.delete"];
+const all: Permission[] = ["billing.view","billing.create","billing.edit","billing.cancel","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","inventory.cost","purchase.view","purchase.create","purchase.edit","purchase.cancel","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.profit","reports.gst","reports.export","settings.users","settings.workspace","settings.import","settings.backup","records.delete","money.accounts.view","money.accounts.manage","money.transfer","money.verify","expenses.view","expenses.create","expenses.edit","expenses.delete","branch.view","branch.view_all","branch.manage","branch.assign_users","stock_transfer.create","stock_transfer.dispatch","stock_transfer.receive","stock_transfer.cancel_dispatched"];
 const base: Record<string, Permission[]> = {
   owner: all,
   admin: all,
-  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.gst","reports.export","money.accounts.view","money.transfer","money.verify","expenses.view","expenses.create","expenses.edit"],
-  cashier: ["billing.view","billing.create","billing.payment","billing.outstanding","inventory.view","returns.sales.create","returns.purchase.create","quotation.create","sales_order.view","sales_order.invoice","pos.use","pos.hold","pos.reprint"],
-  inventory_staff: ["inventory.view","inventory.product.manage","inventory.adjust"],
-  accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","sales_order.view","reports.sales","reports.profit","reports.gst","reports.export","money.accounts.view","expenses.view"],
-  viewer: ["billing.view","billing.outstanding","inventory.view","purchase.view","purchase.payable","sales_order.view","reports.sales"],
+  manager: ["billing.view","billing.create","billing.edit","billing.payment","billing.outstanding","inventory.view","inventory.product.manage","inventory.adjust","purchase.view","purchase.create","purchase.edit","purchase.payment","purchase.payable","returns.sales.create","returns.purchase.create","returns.approve","returns.refund.customer","returns.refund.supplier","quotation.create","quotation.edit","quotation.convert","sales_order.view","sales_order.create","sales_order.edit","sales_order.cancel","sales_order.invoice","sales_order.override_stock","sales_order.override_qty","sales_order.change_rate","pos.use","pos.hold","pos.discount.override","pos.credit_sale","pos.reprint","pos.dayclose.all","reports.sales","reports.gst","reports.export","money.accounts.view","money.transfer","money.verify","expenses.view","expenses.create","expenses.edit","branch.view","branch.view_all","stock_transfer.create","stock_transfer.dispatch","stock_transfer.receive","stock_transfer.cancel_dispatched"],
+  cashier: ["billing.view","billing.create","billing.payment","billing.outstanding","inventory.view","returns.sales.create","returns.purchase.create","quotation.create","sales_order.view","sales_order.invoice","pos.use","pos.hold","pos.reprint","branch.view"],
+  inventory_staff: ["inventory.view","inventory.product.manage","inventory.adjust","branch.view","stock_transfer.create","stock_transfer.dispatch","stock_transfer.receive"],
+  accountant: ["billing.view","billing.outstanding","inventory.view","inventory.cost","purchase.view","purchase.payable","sales_order.view","reports.sales","reports.profit","reports.gst","reports.export","money.accounts.view","expenses.view","branch.view"],
+  viewer: ["billing.view","billing.outstanding","inventory.view","purchase.view","purchase.payable","sales_order.view","reports.sales","branch.view"],
 };
 
 export function roleHas(role: string, permission: Permission, principal?: Principal): boolean {
@@ -61,6 +63,15 @@ export function permissionFor(method: string, rawPath: string): Permission | nul
   if (/^\/pos\/bills\/[^/]+$/.test(path)) return method === "GET" ? "pos.reprint" : "pos.hold";
   if (path === "/pos/bills/recent") return "pos.use";
   if (path === "/pos/day-close") return "pos.use";
+  if (path === "/branches") return method === "GET" ? "branch.view" : "branch.manage";
+  if (path === "/branches/access") return "branch.assign_users";
+  if (path === "/branches/reports") return "branch.view_all";
+  if (path === "/branches/transfers") return method === "GET" ? "branch.view" : "stock_transfer.create";
+  if (/^\/branches\/transfers\/[^/]+\/dispatch$/.test(path)) return "stock_transfer.dispatch";
+  if (/^\/branches\/transfers\/[^/]+\/receive$/.test(path)) return "stock_transfer.receive";
+  if (/^\/branches\/transfers\/[^/]+\/cancel$/.test(path)) return "stock_transfer.cancel_dispatched";
+  if (/^\/branches\/transfers\/[^/]+$/.test(path)) return method === "GET" ? "branch.view" : "stock_transfer.create";
+  if (/^\/branches\/[^/]+$/.test(path)) return method === "GET" ? "branch.view" : "branch.manage";
   if (path === "/money/accounts") return method === "GET" ? "money.accounts.view" : "money.accounts.manage";
   if (/^\/money\/accounts\/[^/]+\/statement$/.test(path) || path === "/money/day-book" || path === "/money/summary") return "money.accounts.view";
   if (path === "/money/categories") return method === "GET" ? "expenses.view" : "money.accounts.manage";
