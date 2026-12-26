@@ -59,7 +59,10 @@ export class ReportsController {
     const returns=await query(`SELECT n.id,n.number,n.invoice_id,n.customer_id,p.name customer,COALESCE(i.number,'No invoice reference') invoice_number,COALESCE(i.currency,'INR') currency,n.return_reason reason,n.taxable_minor::text taxable_minor,n.cgst_minor::text cgst_minor,n.sgst_minor::text sgst_minor,n.igst_minor::text igst_minor,n.total_minor::text total_minor,n.issued_at FROM finance.credit_notes n JOIN core.parties p ON p.organization_id=n.organization_id AND p.id=n.customer_id LEFT JOIN finance.invoices i ON i.organization_id=n.organization_id AND i.id=n.invoice_id WHERE n.organization_id=$1 AND n.status='issued' AND n.issued_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR n.customer_id=$4)`,[org,start,end,customerId||null]);
     const allRows=rows.rows as {status:string}[];
     const active=allRows.filter(r=>r.status!=="void");
-    const totalsByCurrency=new Map<string,number>();for(const row of active as any[])totalsByCurrency.set(row.currency,Number(totalsByCurrency.get(row.currency)||0)+Number(row.total_minor));for(const row of returns.rows as any[])totalsByCurrency.set(row.currency,Number(totalsByCurrency.get(row.currency)||0)-Number(row.total_minor));
+    // Active rows already contain their linked credit notes subtracted in the
+    // SELECT above. Subtracting the standalone returns list here counted each
+    // credit note twice and made the register totals fail to reconcile.
+    const totalsByCurrency=new Map<string,number>();for(const row of active as any[])totalsByCurrency.set(row.currency,Number(totalsByCurrency.get(row.currency)||0)+Number(row.total_minor));
     return {from:start,to:end,rows:active,cancelled:allRows.filter(r=>r.status==="void"),returns:returns.rows,netTotals:[...totalsByCurrency].map(([currency,total_minor])=>({currency,total_minor:String(total_minor)})),monthly:monthly.rows,byProduct:byProduct.rows,byCategory:byCategory.rows,byCustomer:byCustomer.rows};
   }
 

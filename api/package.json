@@ -16,7 +16,8 @@
     "test:receivables": "node test/receivables-flow.mjs",
     "test:next-phase": "node test/next-phase-flow.mjs",
     "test:roles": "node test/roles-permissions-flow.mjs",
-    "test:returns": "node test/returns-flow.mjs"
+    "test:returns": "node test/returns-flow.mjs",
+    "test:commercial": "node test/commercial-flow.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

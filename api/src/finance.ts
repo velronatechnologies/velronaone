@@ -48,29 +48,30 @@ const duplicate = (error: unknown, message: string): never => {
   throw error;
 };
 
-async function calculateInvoiceForWorkspace(
+export async function calculateInvoiceForWorkspace(
   client: import("pg").PoolClient,
   organizationId: string,
-  customerId: string,
+  customerId: string | null,
   lines: GstLineInput[],
   discountMinor: number,
   currency: string,
   fallbackRateBps = 0,
 ): Promise<GstInvoiceTotals> {
   const context = await client.query<{
+    customer_id: string | null;
     company_gstin: string | null;
     company_state: string | null;
     customer_gstin: string | null;
     customer_state: string | null;
   }>(
-    `SELECT o.gstin AS company_gstin,o.state AS company_state,
+    `SELECT p.id AS customer_id,o.gstin AS company_gstin,o.state AS company_state,
             p.gstin AS customer_gstin,p.state AS customer_state
      FROM core.organizations o
-     JOIN core.parties p ON p.organization_id=o.id AND p.id=$2 AND p.kind='customer'
+     LEFT JOIN core.parties p ON p.organization_id=o.id AND p.id=$2 AND p.kind='customer'
      WHERE o.id=$1`,
     [organizationId, customerId],
   );
-  if (!context.rowCount) throw new BadRequestException("Customer not found in this workspace.");
+  if (!context.rowCount || (customerId && !context.rows[0].customer_id)) throw new BadRequestException("Customer or workspace not found.");
   const productIds = [...new Set(lines.map((line) => line.productId).filter((id): id is string => Boolean(id)))];
   const productMap = new Map<string, { hsn_code: string | null; gst_rate_bps: number; is_active: boolean }>();
   if (productIds.length) {
@@ -100,7 +101,7 @@ async function calculateInvoiceForWorkspace(
   });
 }
 
-async function insertInvoiceLines(
+export async function insertInvoiceLines(
   client: import("pg").PoolClient,
   organizationId: string,
   invoiceId: string,
@@ -110,12 +111,12 @@ async function insertInvoiceLines(
     await client.query(
       `INSERT INTO finance.invoice_lines(
          organization_id,invoice_id,description,quantity,unit_price_minor,product_id,hsn_code,gst_rate_bps,
-         taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,line_total_minor
-       ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+         taxable_minor,cgst_rate_bps,cgst_minor,sgst_rate_bps,sgst_minor,igst_rate_bps,igst_minor,line_total_minor,line_discount_minor
+       ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [organizationId, invoiceId, line.description.trim(), line.quantity, line.unitPriceMinor,
         line.productId || null, line.hsnCode, line.gstRateBps, line.taxableMinor,
         line.cgstRateBps, line.cgstMinor, line.sgstRateBps, line.sgstMinor,
-        line.igstRateBps, line.igstMinor, line.lineTotalMinor],
+        line.igstRateBps, line.igstMinor, line.lineTotalMinor, line.lineDiscountMinor || 0],
     );
   }
 }
@@ -284,6 +285,7 @@ export class FinanceController {
         description?: string;
         quantity?: number;
         unitPriceMinor?: number;
+        lineDiscountMinor?: number;
         productId?: string | null;
         hsnCode?: string | null;
         gstRateBps?: number;
@@ -314,6 +316,7 @@ export class FinanceController {
           !Number.isSafeInteger(line.quantity) ||
           (line.quantity ?? 0) < 1 ||
           !money(line.unitPriceMinor) ||
+          (line.lineDiscountMinor !== undefined && !money(line.lineDiscountMinor)) ||
           (line.hsnCode !== undefined && line.hsnCode !== null && !/^[A-Z0-9-]{2,20}$/i.test(line.hsnCode)) ||
           (line.gstRateBps !== undefined && !taxRate(line.gstRateBps)) ||
           (line.productId !== undefined &&
@@ -355,7 +358,7 @@ export class FinanceController {
         const totals = await calculateInvoiceForWorkspace(
           client, org, body.customerId!, body.lines!.map((line) => ({
             description: line.description!, quantity: line.quantity!, unitPriceMinor: line.unitPriceMinor!,
-            productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
+            lineDiscountMinor: line.lineDiscountMinor, productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
           })), discount, body.currency!, fallbackRateBps,
         );
         const balanceAfter = Number(credit.rows[0]?.balance || 0) + totals.totalMinor;
@@ -429,6 +432,7 @@ export class FinanceController {
         description?: string;
         quantity?: number;
         unitPriceMinor?: number;
+        lineDiscountMinor?: number;
         productId?: string | null;
         hsnCode?: string | null;
         gstRateBps?: number;
@@ -446,6 +450,7 @@ export class FinanceController {
           !Number.isSafeInteger(line.quantity) ||
           (line.quantity ?? 0) < 1 ||
           !money(line.unitPriceMinor) ||
+          (line.lineDiscountMinor !== undefined && !money(line.lineDiscountMinor)) ||
           (line.hsnCode !== undefined && line.hsnCode !== null && !/^[A-Z0-9-]{2,20}$/i.test(line.hsnCode)) ||
           (line.gstRateBps !== undefined && !taxRate(line.gstRateBps)) ||
           (line.productId !== undefined && line.productId !== null && line.productId !== "" && !uuid(line.productId)),
@@ -466,19 +471,21 @@ export class FinanceController {
         sgst_rate_bps: number;
         igst_rate_bps: number;
         paid_minor: string;
+        sales_order_id: string | null;
       }>(
-        "SELECT id,number,customer_id,currency,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+        "SELECT id,number,customer_id,currency,status,discount_minor,cgst_rate_bps,sgst_rate_bps,igst_rate_bps,paid_minor,sales_order_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
         [org, id],
       );
       const invoice = found.rows[0];
       if (!invoice) throw new NotFoundException("Invoice not found");
+      if (invoice.sales_order_id) throw new ConflictException("Edit order-linked invoices from the sales order to keep pending quantities and reservations in sync.");
       if (!["draft", "issued"].includes(invoice.status))
         throw new ConflictException("Only draft or unpaid issued invoices can be edited.");
       const discount = Number(invoice.discount_minor);
       const totals = await calculateInvoiceForWorkspace(
         client, org, invoice.customer_id, lines.map((line) => ({
           description: line.description!, quantity: line.quantity!, unitPriceMinor: line.unitPriceMinor!,
-          productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
+          lineDiscountMinor: line.lineDiscountMinor, productId: line.productId, hsnCode: line.hsnCode, gstRateBps: line.gstRateBps,
         })), discount, invoice.currency,
         invoice.igst_rate_bps || invoice.cgst_rate_bps + invoice.sgst_rate_bps,
       );
@@ -1037,9 +1044,17 @@ export class FinanceController {
           "SELECT COALESCE(SUM(quantity_delta),0)::integer AS stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",
           [org, line.product_id],
         );
-        if (!allowNegative && balance.rows[0].stock < line.quantity)
+        const reservation = await client.query<{ reserved: number }>(
+          `SELECT COALESCE(SUM(r.quantity_reserved),0)::integer reserved
+           FROM inventory.stock_reservations r JOIN finance.sales_orders so
+             ON so.organization_id=r.organization_id AND so.id=r.sales_order_id
+           WHERE r.organization_id=$1 AND r.product_id=$2 AND so.status IN('confirmed','partially_invoiced','on_hold')`,
+          [org,line.product_id],
+        );
+        const available = balance.rows[0].stock - reservation.rows[0].reserved;
+        if (!allowNegative && available < line.quantity)
           throw new ConflictException(
-            `Not enough stock for ${line.name} (${line.sku}). Available: ${balance.rows[0].stock}; required: ${line.quantity}. Add stock or enable “Allow negative stock” in workspace settings.`,
+            `Not enough unreserved stock for ${line.name} (${line.sku}). Available: ${available}; required: ${line.quantity}. Stock reserved for confirmed sales orders is protected.`,
           );
       }
       for (const line of linkedProducts.rows)
@@ -1079,8 +1094,8 @@ export class FinanceController {
     if (!req.principal.canDeleteInvoices) throw new (require("@nestjs/common").ForbiddenException)("You do not have permission to cancel invoices.");
     const org = req.principal.organizationId;
     return transaction(async (client) => {
-      const found = await client.query<{ id: string; number: string; status: string; paid_minor: string }>(
-        "SELECT id,number,status,paid_minor FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
+      const found = await client.query<{ id: string; number: string; status: string; paid_minor: string; sales_order_id: string | null }>(
+        "SELECT id,number,status,paid_minor,sales_order_id FROM finance.invoices WHERE organization_id=$1 AND id=$2 FOR UPDATE",
         [org, id],
       );
       const invoice = found.rows[0];
@@ -1120,6 +1135,32 @@ export class FinanceController {
             referenceType: "invoice",
             referenceId: id,
           });
+        if (invoice.sales_order_id) {
+          const orderedLines = await client.query<{ sales_order_line_id:string; quantity:number }>(
+            "SELECT sales_order_line_id,SUM(quantity)::integer quantity FROM finance.invoice_lines WHERE organization_id=$1 AND invoice_id=$2 AND sales_order_line_id IS NOT NULL GROUP BY sales_order_line_id ORDER BY sales_order_line_id",
+            [org,id],
+          );
+          for (const line of orderedLines.rows) {
+            const updatedLine = await client.query<{ product_id:string|null; quantity:number; invoiced_quantity:number }>(
+              "UPDATE finance.sales_order_lines SET invoiced_quantity=GREATEST(invoiced_quantity-$3,0) WHERE organization_id=$1 AND id=$2 RETURNING product_id,quantity,invoiced_quantity",
+              [org,line.sales_order_line_id,line.quantity],
+            );
+            const order = await client.query<{ status:string }>("SELECT status FROM finance.sales_orders WHERE organization_id=$1 AND id=$2 FOR UPDATE",[org,invoice.sales_order_id]);
+            if (order.rows[0]?.status !== "cancelled") {
+              const current = await client.query<{ quantity_reserved:number }>("SELECT quantity_reserved FROM inventory.stock_reservations WHERE organization_id=$1 AND sales_order_line_id=$2 FOR UPDATE",[org,line.sales_order_line_id]);
+              const oldReserved=current.rows[0]?.quantity_reserved||0;
+              let reserve=0;
+              if(updatedLine.rows[0].product_id){
+                const stock=await client.query<{ stock:number }>("SELECT COALESCE(SUM(quantity_delta),0)::integer stock FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2",[org,updatedLine.rows[0].product_id]);
+                const other=await client.query<{ reserved:number }>("SELECT COALESCE(SUM(quantity_reserved),0)::integer reserved FROM inventory.stock_reservations WHERE organization_id=$1 AND product_id=$2 AND sales_order_line_id<>$3",[org,updatedLine.rows[0].product_id,line.sales_order_line_id]);
+                reserve=Math.min(Math.max(0,updatedLine.rows[0].quantity-updatedLine.rows[0].invoiced_quantity),Math.max(0,Number(stock.rows[0].stock)-Number(other.rows[0].reserved)));
+              }
+              await client.query("UPDATE inventory.stock_reservations SET quantity_reserved=$3,quantity_shortfall=GREATEST(quantity_shortfall-GREATEST($3-quantity_reserved,0),0),updated_at=now() WHERE organization_id=$1 AND sales_order_line_id=$2",[org,line.sales_order_line_id,reserve]);
+            }
+          }
+          const remaining=await client.query<{ pending:number }>("SELECT COALESCE(SUM(GREATEST(quantity-invoiced_quantity,0)),0)::integer pending FROM finance.sales_order_lines WHERE organization_id=$1 AND sales_order_id=$2",[org,invoice.sales_order_id]);
+          await client.query("UPDATE finance.sales_orders SET status=CASE WHEN $3=0 THEN 'fully_invoiced' WHEN EXISTS(SELECT 1 FROM finance.invoice_lines l JOIN finance.invoices i ON i.organization_id=l.organization_id AND i.id=l.invoice_id WHERE i.organization_id=$1 AND i.sales_order_id=$2 AND i.id<>$4 AND i.status IN('issued','paid')) THEN 'partially_invoiced' ELSE 'confirmed' END,updated_at=now() WHERE organization_id=$1 AND id=$2 AND status<>'cancelled'",[org,invoice.sales_order_id,remaining.rows[0].pending,id]);
+        }
       }
       const cancelled = await client.query(
         "UPDATE finance.invoices SET status='void' WHERE organization_id=$1 AND id=$2 RETURNING id,status",

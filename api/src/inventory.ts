@@ -64,7 +64,9 @@ export class InventoryController {
         `SELECT p.id,p.sku,p.name,p.category,p.hsn_code,p.gst_rate_bps,p.unit,
           p.sale_price_minor,${req.principal.canViewCost ? "p.cost_price_minor," : ""}p.reorder_level,p.opening_stock,
           p.is_active,p.is_sample,p.created_at,
-          COALESCE(SUM(m.quantity_delta),0)::integer AS stock_on_hand
+          COALESCE(SUM(m.quantity_delta),0)::integer AS stock_on_hand,
+          COALESCE((SELECT SUM(r.quantity_reserved) FROM inventory.stock_reservations r JOIN finance.sales_orders so ON so.organization_id=r.organization_id AND so.id=r.sales_order_id WHERE r.organization_id=p.organization_id AND r.product_id=p.id AND so.status IN('confirmed','partially_invoiced','on_hold')),0)::integer AS reserved_quantity,
+          (COALESCE(SUM(m.quantity_delta),0)-COALESCE((SELECT SUM(r.quantity_reserved) FROM inventory.stock_reservations r JOIN finance.sales_orders so ON so.organization_id=r.organization_id AND so.id=r.sales_order_id WHERE r.organization_id=p.organization_id AND r.product_id=p.id AND so.status IN('confirmed','partially_invoiced','on_hold')),0))::integer AS available_stock
          FROM inventory.products p
          LEFT JOIN inventory.stock_movements m ON m.organization_id=p.organization_id AND m.product_id=p.id
          WHERE p.organization_id=$1
