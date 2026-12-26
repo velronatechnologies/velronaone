@@ -4,13 +4,14 @@ import { randomUUID } from 'node:crypto';
 const base=process.env.API_URL||'http://127.0.0.1:3010';
 async function request(path,method='GET',body,token){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{})},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(20000)});const raw=await response.text();try{return{status:response.status,data:JSON.parse(raw)};}catch{return{status:response.status,data:{nonJson:raw.slice(0,300)}};}}
 const code=randomUUID().slice(0,8).toUpperCase();
+const today=new Date().toISOString().slice(0,10);
 const owner=await request('/auth/register','POST',{organizationName:`Receivable test ${code}`,email:`receivables-${code}@example.test`,password:'test-password-123456',gstNotRegistered:true,countryCode:'IN',addressLine1:'1 Test Road',city:'Chennai',state:'Tamil Nadu',postalCode:'600001'});
 assert.equal(owner.status,201,JSON.stringify(owner.data));const token=owner.data.token;
 const customer=await request('/parties','POST',{kind:'customer',name:'Receivable customer',state:'Tamil Nadu',openingBalanceMinor:2000},token);
 assert.equal(customer.status,201,JSON.stringify(customer.data));
 async function invoice(number,dueAt){const result=await request('/finance/invoices','POST',{customerId:customer.data.id,number:`AR-${code}-${number}`,currency:'INR',dueAt,lines:[{description:'Service work',quantity:1,unitPriceMinor:10000}]},token);assert.equal(result.status,201,JSON.stringify(result.data));assert.equal((await request(`/finance/invoices/${result.data.id}/issue`,'POST',{},token)).status,201);return result.data;}
-const first=await invoice('1','2026-11-10');const second=await invoice('2','2026-09-01');const third=await invoice('3','2026-12-25');
-const collected=await request('/finance/customer-receipts','POST',{customerId:customer.data.id,receiptNumber:`RCPT-${code}`,amountMinor:15000,paymentMode:'upi',reference:`UPI-${code}`,receivedAt:'2026-12-25',allocations:[{invoiceId:first.id,amountMinor:5000},{invoiceId:second.id,amountMinor:10000}]},token);
+const first=await invoice('1','2026-11-10');const second=await invoice('2','2026-09-01');const third=await invoice('3','2027-01-01');
+const collected=await request('/finance/customer-receipts','POST',{customerId:customer.data.id,receiptNumber:`RCPT-${code}`,amountMinor:15000,paymentMode:'upi',reference:`UPI-${code}`,receivedAt:today,allocations:[{invoiceId:first.id,amountMinor:5000},{invoiceId:second.id,amountMinor:10000}]},token);
 assert.equal(collected.status,201,JSON.stringify(collected.data));
 const ledger=await request(`/customers/${customer.data.id}/ledger`,'GET',undefined,token);
 assert.equal(ledger.status,200);assert.equal(Number(ledger.data.pending_minor),17000);

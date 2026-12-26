@@ -104,7 +104,7 @@ const tooMany = await request('/finance/invoices', 'POST', {
 assert.equal(tooMany.status, 201, JSON.stringify(tooMany.data));
 const blocked = await request(`/finance/invoices/${tooMany.data.id}/issue`, 'POST', {}, token);
 assert.equal(blocked.status, 409, JSON.stringify(blocked.data));
-assert.match(blocked.data.message, /Not enough stock.*Available: 100; required: 101/i);
+assert.match(blocked.data.message, /Not enough .*stock.*Available: 100; required: 101/i);
 products = await request('/inventory/products', 'GET', undefined, token);
 assert.equal(products.data.find((product) => product.id === productId)?.stock_on_hand, 100);
 console.log('PASS 5: With negative stock disabled, quantity 101 is blocked with available and required quantities.');

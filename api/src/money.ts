@@ -616,16 +616,16 @@ export class MoneyController {
   @Get("money/summary")
   async summary(@Req() req: AuthedRequest) {
     const result = await query(
-      `SELECT a.account_type,(COALESCE(SUM(m.amount_minor) FILTER(WHERE m.direction='in'),0)-COALESCE(SUM(m.amount_minor) FILTER(WHERE m.direction='out'),0))::text balance_minor FROM finance.money_accounts a LEFT JOIN finance.money_movements m ON m.organization_id=a.organization_id AND m.account_id=a.id WHERE a.organization_id=$1 AND a.is_active GROUP BY a.account_type`,
-      [org(req)],
+      `SELECT a.account_type,(COALESCE(SUM(m.amount_minor) FILTER(WHERE m.direction='in'),0)-COALESCE(SUM(m.amount_minor) FILTER(WHERE m.direction='out'),0))::text balance_minor FROM finance.money_accounts a LEFT JOIN finance.money_movements m ON m.organization_id=a.organization_id AND m.account_id=a.id WHERE a.organization_id=$1 AND a.is_active AND ($2::uuid IS NULL OR a.branch_id=$2) GROUP BY a.account_type`,
+      [org(req), req.principal.branchId],
     );
     const expense = await query(
-      "SELECT COALESCE(SUM(amount_minor),0)::text amount_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date>=date_trunc('month',current_date)::date AND expense_date<=current_date",
-      [org(req)],
+      "SELECT COALESCE(SUM(amount_minor),0)::text amount_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date>=date_trunc('month',current_date)::date AND expense_date<=current_date AND ($2::uuid IS NULL OR branch_id=$2)",
+      [org(req), req.principal.branchId],
     );
     const flow = await query(
-      "SELECT COALESCE(SUM(amount_minor) FILTER(WHERE direction='in'),0)::text money_in_minor,COALESCE(SUM(amount_minor) FILTER(WHERE direction='out'),0)::text money_out_minor FROM finance.money_movements WHERE organization_id=$1 AND occurred_on>=date_trunc('month',current_date)::date AND occurred_on<=current_date",
-      [org(req)],
+      "SELECT COALESCE(SUM(amount_minor) FILTER(WHERE direction='in'),0)::text money_in_minor,COALESCE(SUM(amount_minor) FILTER(WHERE direction='out'),0)::text money_out_minor FROM finance.money_movements WHERE organization_id=$1 AND occurred_on>=date_trunc('month',current_date)::date AND occurred_on<=current_date AND ($2::uuid IS NULL OR branch_id=$2)",
+      [org(req), req.principal.branchId],
     );
     const accounts = Object.fromEntries(
       result.rows.map((row) => [row.account_type, Number(row.balance_minor)]),
@@ -655,14 +655,14 @@ export class MoneyController {
     const [start, end] = dateRange(from, to);
     const row = (
       await query(
-        `WITH sales AS(SELECT COALESCE(SUM(i.taxable_minor),0) amount FROM finance.invoices i WHERE i.organization_id=$1 AND i.status IN('issued','paid') AND i.issued_at::date BETWEEN $2::date AND $3::date),sales_returns AS(SELECT COALESCE(SUM(c.taxable_minor),0) amount FROM finance.credit_notes c WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date),cogs AS(SELECT COALESCE(SUM(l.quantity*COALESCE(h.new_cost_minor,p.cost_price_minor,0)),0) amount FROM finance.invoice_lines l JOIN finance.invoices i ON i.organization_id=l.organization_id AND i.id=l.invoice_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id LEFT JOIN LATERAL(SELECT h.new_cost_minor FROM inventory.product_cost_history h WHERE h.organization_id=l.organization_id AND h.product_id=l.product_id AND h.created_at<=COALESCE(i.issued_at,i.created_at) ORDER BY h.created_at DESC LIMIT 1)h ON true WHERE i.organization_id=$1 AND i.status IN('issued','paid') AND i.issued_at::date BETWEEN $2::date AND $3::date),resale_returns AS(SELECT COALESCE(SUM(l.quantity*COALESCE(h.new_cost_minor,p.cost_price_minor,0)),0) amount FROM finance.credit_note_lines l JOIN finance.credit_notes c ON c.organization_id=l.organization_id AND c.id=l.credit_note_id JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id LEFT JOIN LATERAL(SELECT h.new_cost_minor FROM inventory.product_cost_history h WHERE h.organization_id=l.organization_id AND h.product_id=l.product_id AND h.created_at<=COALESCE(i.issued_at,i.created_at) ORDER BY h.created_at DESC LIMIT 1)h ON true WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND l.item_condition='resaleable'),expense AS(SELECT COALESCE(SUM(amount_minor),0) amount FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date BETWEEN $2::date AND $3::date) SELECT sales.amount-sales_returns.amount sales_net_minor,cogs.amount-resale_returns.amount cogs_minor,(sales.amount-sales_returns.amount-cogs.amount+resale_returns.amount) gross_profit_minor,expense.amount expenses_minor,(sales.amount-sales_returns.amount-cogs.amount+resale_returns.amount-expense.amount) net_profit_estimate_minor FROM sales,sales_returns,cogs,resale_returns,expense`,
-        [org(req), start, end],
+        `WITH sales AS(SELECT COALESCE(SUM(i.taxable_minor),0) amount FROM finance.invoices i WHERE i.organization_id=$1 AND i.status IN('issued','paid') AND i.issued_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR i.branch_id=$4)),sales_returns AS(SELECT COALESCE(SUM(c.taxable_minor),0) amount FROM finance.credit_notes c WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR c.branch_id=$4)),cogs AS(SELECT COALESCE(SUM(l.quantity*COALESCE(h.new_cost_minor,p.cost_price_minor,0)),0) amount FROM finance.invoice_lines l JOIN finance.invoices i ON i.organization_id=l.organization_id AND i.id=l.invoice_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id LEFT JOIN LATERAL(SELECT h.new_cost_minor FROM inventory.product_cost_history h WHERE h.organization_id=l.organization_id AND h.product_id=l.product_id AND h.created_at<=COALESCE(i.issued_at,i.created_at) ORDER BY h.created_at DESC LIMIT 1)h ON true WHERE i.organization_id=$1 AND i.status IN('issued','paid') AND i.issued_at::date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR i.branch_id=$4)),resale_returns AS(SELECT COALESCE(SUM(l.quantity*COALESCE(h.new_cost_minor,p.cost_price_minor,0)),0) amount FROM finance.credit_note_lines l JOIN finance.credit_notes c ON c.organization_id=l.organization_id AND c.id=l.credit_note_id JOIN finance.invoices i ON i.organization_id=c.organization_id AND i.id=c.invoice_id LEFT JOIN inventory.products p ON p.organization_id=l.organization_id AND p.id=l.product_id LEFT JOIN LATERAL(SELECT h.new_cost_minor FROM inventory.product_cost_history h WHERE h.organization_id=l.organization_id AND h.product_id=l.product_id AND h.created_at<=COALESCE(i.issued_at,i.created_at) ORDER BY h.created_at DESC LIMIT 1)h ON true WHERE c.organization_id=$1 AND c.status='issued' AND c.issued_at::date BETWEEN $2::date AND $3::date AND l.item_condition='resaleable' AND ($4::uuid IS NULL OR c.branch_id=$4)),expense AS(SELECT COALESCE(SUM(amount_minor),0) amount FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR branch_id=$4)) SELECT sales.amount-sales_returns.amount sales_net_minor,cogs.amount-resale_returns.amount cogs_minor,(sales.amount-sales_returns.amount-cogs.amount+resale_returns.amount) gross_profit_minor,expense.amount expenses_minor,(sales.amount-sales_returns.amount-cogs.amount+resale_returns.amount-expense.amount) net_profit_estimate_minor FROM sales,sales_returns,cogs,resale_returns,expense`,
+        [org(req), start, end, req.principal.branchId],
       )
     ).rows[0];
     const byCategory = (
       await query(
-        "SELECT c.name category,SUM(e.amount_minor)::text amount_minor FROM finance.expenses e JOIN finance.expense_categories c ON c.organization_id=e.organization_id AND c.id=e.category_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date GROUP BY c.id,c.name ORDER BY SUM(e.amount_minor) DESC",
-        [org(req), start, end],
+        "SELECT c.name category,SUM(e.amount_minor)::text amount_minor FROM finance.expenses e JOIN finance.expense_categories c ON c.organization_id=e.organization_id AND c.id=e.category_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR e.branch_id=$4) GROUP BY c.id,c.name ORDER BY SUM(e.amount_minor) DESC",
+        [org(req), start, end, req.principal.branchId],
       )
     ).rows;
     return {
@@ -684,16 +684,16 @@ export class MoneyController {
     const [start, end] = dateRange(from, to);
     const [byCategory, byMonth, byAccount] = await Promise.all([
       query(
-        "SELECT c.name category,COALESCE(SUM(e.amount_minor),0)::text amount_minor,COUNT(*)::int count FROM finance.expenses e JOIN finance.expense_categories c ON c.organization_id=e.organization_id AND c.id=e.category_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date GROUP BY c.id,c.name ORDER BY SUM(e.amount_minor) DESC",
-        [org(req), start, end],
+        "SELECT c.name category,COALESCE(SUM(e.amount_minor),0)::text amount_minor,COUNT(*)::int count FROM finance.expenses e JOIN finance.expense_categories c ON c.organization_id=e.organization_id AND c.id=e.category_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR e.branch_id=$4) GROUP BY c.id,c.name ORDER BY SUM(e.amount_minor) DESC",
+        [org(req), start, end, req.principal.branchId],
       ),
       query(
-        "SELECT to_char(date_trunc('month',expense_date),'YYYY-MM') AS expense_month,COALESCE(SUM(amount_minor),0)::text amount_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date BETWEEN $2::date AND $3::date GROUP BY 1 ORDER BY 1",
-        [org(req), start, end],
+        "SELECT to_char(date_trunc('month',expense_date),'YYYY-MM') AS expense_month,COALESCE(SUM(amount_minor),0)::text amount_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR branch_id=$4) GROUP BY 1 ORDER BY 1",
+        [org(req), start, end, req.principal.branchId],
       ),
       query(
-        "SELECT a.name account,COALESCE(SUM(e.amount_minor),0)::text amount_minor,COUNT(*)::int count FROM finance.expenses e JOIN finance.money_accounts a ON a.organization_id=e.organization_id AND a.id=e.account_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date GROUP BY a.id,a.name ORDER BY SUM(e.amount_minor) DESC",
-        [org(req), start, end],
+        "SELECT a.name account,COALESCE(SUM(e.amount_minor),0)::text amount_minor,COUNT(*)::int count FROM finance.expenses e JOIN finance.money_accounts a ON a.organization_id=e.organization_id AND a.id=e.account_id WHERE e.organization_id=$1 AND e.deleted_at IS NULL AND e.expense_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR e.branch_id=$4) GROUP BY a.id,a.name ORDER BY SUM(e.amount_minor) DESC",
+        [org(req), start, end, req.principal.branchId],
       ),
     ]);
     return {
@@ -714,8 +714,8 @@ export class MoneyController {
     const [start, end] = dateRange(from, to);
     return (
       await query(
-        "SELECT COALESCE(SUM(taxable_minor),0)::text taxable_minor,COALESCE(SUM(cgst_minor),0)::text cgst_minor,COALESCE(SUM(sgst_minor),0)::text sgst_minor,COALESCE(SUM(igst_minor),0)::text igst_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date BETWEEN $2::date AND $3::date",
-        [org(req), start, end],
+        "SELECT COALESCE(SUM(taxable_minor),0)::text taxable_minor,COALESCE(SUM(cgst_minor),0)::text cgst_minor,COALESCE(SUM(sgst_minor),0)::text sgst_minor,COALESCE(SUM(igst_minor),0)::text igst_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL AND expense_date BETWEEN $2::date AND $3::date AND ($4::uuid IS NULL OR branch_id=$4)",
+        [org(req), start, end, req.principal.branchId],
       )
     ).rows[0];
   }
@@ -724,8 +724,8 @@ export class MoneyController {
   async recurring(@Req() req: AuthedRequest) {
     return (
       await query(
-        "SELECT t.id,t.name,t.paid_to,t.amount_minor,t.payment_mode,t.due_day,t.notes,t.category_id,c.name category,t.account_id,a.name account_name,t.is_active FROM finance.recurring_expense_templates t JOIN finance.expense_categories c ON c.organization_id=t.organization_id AND c.id=t.category_id JOIN finance.money_accounts a ON a.organization_id=t.organization_id AND a.id=t.account_id WHERE t.organization_id=$1 ORDER BY t.due_day,t.name",
-        [org(req)],
+        "SELECT t.id,t.name,t.paid_to,t.amount_minor,t.payment_mode,t.due_day,t.notes,t.category_id,c.name category,t.account_id,a.name account_name,t.is_active FROM finance.recurring_expense_templates t JOIN finance.expense_categories c ON c.organization_id=t.organization_id AND c.id=t.category_id JOIN finance.money_accounts a ON a.organization_id=t.organization_id AND a.id=t.account_id WHERE t.organization_id=$1 AND ($2::uuid IS NULL OR a.branch_id=$2) ORDER BY t.due_day,t.name",
+        [org(req), req.principal.branchId],
       )
     ).rows;
   }
