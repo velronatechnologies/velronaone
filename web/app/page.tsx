@@ -439,6 +439,25 @@ function ProductLanding({
   onCreateWorkspace: () => void;
   onSignIn: () => void;
 }) {
+  const supportNumber = (process.env.NEXT_PUBLIC_SUPPORT_WHATSAPP_NUMBER || "").replace(/\D/g, "");
+  const demoText = "Hello Velrona One, I would like to book a product demo.";
+  const demoHref = supportNumber ? `https://wa.me/${supportNumber}?text=${encodeURIComponent(demoText)}` : "";
+  const [demoOpen, setDemoOpen] = useState(false);
+  const [demoBusy, setDemoBusy] = useState(false);
+  const [demoMessage, setDemoMessage] = useState("");
+  async function submitDemoRequest(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setDemoBusy(true); setDemoMessage("");
+    try {
+      const response = await fetch("/api/public/demo-requests", { method:"POST", headers:{"content-type":"application/json"}, body:JSON.stringify({name:String(data.get("name")||""),email:String(data.get("email")||""),company:String(data.get("company")||""),phone:String(data.get("phone")||"")||undefined,message:String(data.get("message")||"")||undefined}),cache:"no-store" });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.message || "Could not save your demo request.");
+      setDemoMessage(result.message || "Your demo request is saved."); form.reset();
+    } catch (error) { setDemoMessage(error instanceof Error ? error.message : "Could not save your demo request."); }
+    finally { setDemoBusy(false); }
+  }
   return (
     <main className="product-landing">
       <header className="product-header">
@@ -453,8 +472,10 @@ function ProductLanding({
           <a href="#purchasing">Purchases &amp; suppliers</a>
           <a href="#collections">Collections</a>
           <a href="#workflow">How it works</a>
+          <a href="#pricing">Pilot pricing</a>
         </nav>
         <div className="product-header-actions">
+          {demoHref ? <a className="product-signin" href={demoHref} target="_blank" rel="noreferrer">Book a demo</a> : <button className="product-signin" type="button" onClick={() => { setDemoOpen(true); setDemoMessage(""); }}>Book a demo</button>}
           <button className="product-signin" onClick={onSignIn}>
             Sign in
           </button>
@@ -482,6 +503,7 @@ function ProductLanding({
             <a className="product-text-link" href="#features">
               Explore features <span aria-hidden="true">↓</span>
             </a>
+            {demoHref ? <a className="product-text-link" href={demoHref} target="_blank" rel="noreferrer">Book a demo <span aria-hidden="true">↗</span></a> : <button className="product-text-link product-demo-open" type="button" onClick={() => { setDemoOpen(true); setDemoMessage(""); }}>Book a demo <span aria-hidden="true">↗</span></button>}
           </div>
           <p className="product-trial-note">Start with a 30-day trial. No card required.</p>
         </div>
@@ -658,6 +680,22 @@ function ProductLanding({
         </div>
       </section>
 
+      <section className="product-section pilot-pricing" id="pricing">
+        <div className="product-section-heading">
+          <p className="product-eyebrow">PILOT ACCESS</p>
+          <h2>Choose a starting point for your business.</h2>
+          <p>Pricing is being finalised. Contact us for pilot access and a walkthrough of the workflows your team needs.</p>
+        </div>
+        <div className="pilot-pricing-grid">
+          {([
+            ["Starter",process.env.NEXT_PUBLIC_PRICE_STARTER,"Billing, stock and customer records"],
+            ["Business",process.env.NEXT_PUBLIC_PRICE_BUSINESS,"Purchases, collections and daily reports"],
+            ["Multi-branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH,"Branch-wise operations and stock movement"],
+          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{price?.trim() || "Pilot pricing — talk to us"}</strong>{demoHref ? <a className="product-button product-button-dark" href={demoHref} target="_blank" rel="noreferrer">Book a demo <span aria-hidden="true">→</span></a> : <button className="product-button product-button-dark" type="button" onClick={() => { setDemoOpen(true); setDemoMessage(""); }}>Book a demo <span aria-hidden="true">→</span></button>}</article>)}
+        </div>
+        {!supportNumber && demoOpen && <section className="pilot-demo-form-wrap" aria-labelledby="pilot-demo-title"><div><p className="product-eyebrow">DEMO REQUEST</p><h3 id="pilot-demo-title">Tell us how to reach you.</h3><p>We’ll follow up using the contact details you share here.</p></div><form className="pilot-demo-form" onSubmit={submitDemoRequest}><label>Your name<input name="name" required maxLength={120} autoComplete="name" /></label><label>Work email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label><label>Company<input name="company" required maxLength={160} autoComplete="organization" /></label><label>Phone <span>(optional)</span><input name="phone" type="tel" maxLength={40} autoComplete="tel" /></label><label className="pilot-demo-message">What would you like to see? <span>(optional)</span><textarea name="message" maxLength={1000} rows={3}/></label><div className="pilot-demo-actions"><button className="product-button product-button-dark" disabled={demoBusy}>{demoBusy ? "Sending…" : "Send request"} <span aria-hidden="true">→</span></button><button className="product-signin" type="button" onClick={() => setDemoOpen(false)}>Close</button></div>{demoMessage && <p className="pilot-demo-feedback" role="status">{demoMessage}</p>}</form></section>}
+      </section>
+
       <section className="product-cta">
         <div><p className="product-eyebrow">A CLEARER VIEW OF YOUR BUSINESS</p><h2>Bring your daily business work together.</h2><p>Set up once, then manage invoices, barcode counter sales, inventory, purchases, suppliers and customer collections in one workspace.</p></div>
         <div className="product-cta-actions"><button className="product-button product-button-light" onClick={onCreateWorkspace}>Create your workspace <span aria-hidden="true">→</span></button><button className="product-cta-signin" onClick={onSignIn}>Already have a workspace? Sign in</button></div>
@@ -789,7 +827,7 @@ export default function Home() {
   const [whatsAppConnection, setWhatsAppConnection] =
     useState<WhatsAppConnection | null>(null);
   const [platformAdmin, setPlatformAdmin] = useState(false);
-  const [permissions,setPermissions]=useState({role:"owner",canViewCost:true,canDeleteInvoices:true});
+  const [permissions,setPermissions]=useState({role:"owner",canViewCost:true,canDeleteInvoices:true,emailVerified:true});
   const [platformOrganizations, setPlatformOrganizations] = useState<
     PlatformOrganization[]
   >([]);
@@ -805,7 +843,8 @@ export default function Home() {
   const [licenseDates, setLicenseDates] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("register");
+  const [authMode, setAuthMode] = useState<"login" | "register" | "forgot" | "reset">("register");
+  const [authResetToken, setAuthResetToken] = useState("");
   const [showAuth, setShowAuth] = useState(false);
   const [invoiceLineCount, setInvoiceLineCount] = useState(1);
   const [showInlineCustomer, setShowInlineCustomer] = useState(false);
@@ -814,8 +853,19 @@ export default function Home() {
   const [gstNotRegistered, setGstNotRegistered] = useState(false);
 
   useEffect(() => {
-    const invitation = new URLSearchParams(window.location.search).get("invite");
+    const params = new URLSearchParams(window.location.search);
+    const invitation = params.get("invite");
     if (invitation) setInviteToken(invitation);
+    const reset = params.get("resetPassword");
+    if (reset) { setAuthResetToken(reset); setAuthMode("reset"); setShowAuth(true); }
+    const verify = params.get("verifyEmail");
+    if (verify) {
+      setShowAuth(true); setAuthMode("login");
+      void fetch("/api/auth/email-verification/verify",{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({token:verify}),cache:"no-store"})
+        .then(async response=>{const result=await response.json();if(!response.ok)throw new Error(result.message||"Verification link could not be used.");setMessage(result.message||"Email verified. You can sign in.");})
+        .catch(error=>setMessage(error instanceof Error?error.message:"Email verification failed."))
+        .finally(()=>{params.delete("verifyEmail");history.replaceState({},"",`${window.location.pathname}${params.size?`?${params}`:""}${window.location.hash}`);});
+    }
     setReady(true);
   }, []);
 
@@ -921,7 +971,7 @@ export default function Home() {
       api<CustomerBalanceRow[]>("/finance/reports/customer-outstanding").catch(()=>[]),
       api<{rows:Record<string,unknown>[];by_mode:Record<string,number>;total_minor:number}>("/finance/reports/collections").catch(()=>({rows:[],by_mode:{},total_minor:0})),
       api<{block_credit_over_limit:boolean}>("/finance/credit-control").catch(()=>({block_credit_over_limit:false})),
-      api<{ platformAdmin: boolean; role:string; canViewCost:boolean; canDeleteInvoices:boolean }>("/auth/me"),
+      api<{ platformAdmin: boolean; role:string; canViewCost:boolean; canDeleteInvoices:boolean; emailVerified?:boolean }>("/auth/me"),
       api<ImportHistory[]>("/imports/history").catch(()=>[]),
       api<WorkspaceChoice[]>("/auth/workspaces").catch(()=>[]),
       api<BranchOption[]>("/branches").catch(()=>[]),
@@ -930,7 +980,7 @@ export default function Home() {
       ? await api<PlatformOrganization[]>("/platform/organizations")
       : [];
     setPlatformAdmin(principal.platformAdmin);
-    setPermissions({role:principal.role,canViewCost:principal.canViewCost,canDeleteInvoices:principal.canDeleteInvoices});
+    setPermissions({role:principal.role,canViewCost:principal.canViewCost,canDeleteInvoices:principal.canDeleteInvoices,emailVerified:principal.emailVerified!==false});
     setPlatformOrganizations(nextPlatformOrganizations);
     setLicenseDates((current) => ({
       ...Object.fromEntries(
@@ -1058,11 +1108,25 @@ export default function Home() {
     setMessage("");
   }
 
+  function resendEmailVerification() {
+    void run(async()=>{const result=await api<{sent:boolean;message:string}>("/auth/email-verification/resend","POST",{});setMessage(result.message);});
+  }
+
   function authenticate(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const data = new FormData(form);
     void run(async () => {
+      if (authMode === "forgot") {
+        const result = await api<{message:string}>("/auth/password-reset/request","POST",{email:field(data,"email")},"");
+        setAuthMode("login"); setMessage(result.message); form.reset(); return;
+      }
+      if (authMode === "reset") {
+        const password=field(data,"password");
+        if(password!==field(data,"confirmPassword"))throw new Error("Passwords do not match.");
+        const result=await api<{message:string}>("/auth/password-reset/complete","POST",{token:authResetToken,password},"");
+        setAuthResetToken("");setAuthMode("login");setMessage(result.message);history.replaceState({},"",window.location.pathname);form.reset();return;
+      }
       const result = await api<{ token: string }>(
         authMode === "register" ? "/auth/register" : "/auth/login",
         "POST",
@@ -1954,6 +2018,8 @@ export default function Home() {
         : platformStatusUnavailable || platformStatusChecked
           ? "STATUS UNAVAILABLE"
           : "CHECKING STATUS";
+  const configuredSupportNumber=(process.env.NEXT_PUBLIC_SUPPORT_WHATSAPP_NUMBER||"").replace(/\D/g,"");
+  const supportHref=configuredSupportNumber?`https://wa.me/${configuredSupportNumber}?text=${encodeURIComponent(`Hello Velrona One support, I need help with ${organization?.trade_name||organization?.name||"my workspace"}.`)}`:"";
 
   if (!ready) return <main className="loading">Loading Velrona One…</main>;
   if (!token && inviteToken) return <main className="auth-page"><div className="auth-card"><img className="auth-logo-image" src="/velrona-one-logo.png" alt="Velrona One"/><p className="eyebrow">WORKSPACE INVITATION</p><h1>Join a Velrona One workspace</h1><p className="muted">Use the invited email address and create a password to activate your workspace access.</p><form className="stack-form" onSubmit={acceptWorkspaceInvite}><label>Email<input name="email" type="email" autoComplete="email" required/></label><label>Phone (if invited by phone)<input name="phoneE164" type="tel" placeholder="+919876543210"/></label><label>Create password<input name="password" type="password" autoComplete="new-password" minLength={12} required/></label><button className="primary" disabled={busy}>Accept invitation</button></form>{message&&<div className="notice error">{message}</div>}</div></main>;
@@ -2004,14 +2070,10 @@ export default function Home() {
           <div className="brand-mobile">Velrona One</div>
           <p className="eyebrow">GET STARTED</p>
           <h2>
-            {authMode === "register"
-              ? "Set up your billing workspace"
-              : "Welcome back"}
+            {authMode === "register" ? "Set up your billing workspace" : authMode === "forgot" ? "Reset your password" : authMode === "reset" ? "Choose a new password" : "Welcome back"}
           </h2>
           <p className="muted">
-            {authMode === "register"
-              ? "Start your 30 day trial. Add your registered business details for invoices."
-              : "Sign in to continue managing your business."}
+            {authMode === "register" ? "Start your 30 day trial. Add your registered business details for invoices." : authMode === "forgot" ? "If an account matches your email, we’ll send a secure reset link." : authMode === "reset" ? "Set a password with at least 12 characters. Existing sessions will be signed out." : "Sign in to continue managing your business."}
           </p>
           <form onSubmit={authenticate}>
             {authMode === "register" && (
@@ -2141,7 +2203,7 @@ export default function Home() {
                 </label>
               </section>
             )}
-            <label>
+            {authMode !== "reset" && <label>
               Work email
               <input
                 name="email"
@@ -2149,24 +2211,26 @@ export default function Home() {
                 placeholder="you@company.com"
                 required
               />
-            </label>
-            <label>
+            </label>}
+            {(authMode === "register" || authMode === "login" || authMode === "reset") && <label>
               Password
               <input
                 name="password"
                 type="password"
-                minLength={authMode === "register" ? 12 : 1}
+                minLength={authMode === "register" || authMode === "reset" ? 12 : 1}
                 placeholder="At least 12 characters"
                 required
               />
-            </label>
+            </label>}
+            {authMode === "reset" && <label>Confirm new password<input name="confirmPassword" type="password" autoComplete="new-password" minLength={12} required /></label>}
             <button className="primary wide" disabled={busy}>
-              {authMode === "register" ? "Create workspace" : "Sign in"}{" "}
+              {authMode === "register" ? "Create workspace" : authMode === "forgot" ? "Send reset link" : authMode === "reset" ? "Update password" : "Sign in"}{" "}
               <span>→</span>
             </button>
           </form>
           {message && <div className="notice error">{message}</div>}
-          <p className="switch">
+          {authMode === "login" && <button className="auth-forgot-link" type="button" onClick={() => {setAuthMode("forgot");setMessage("");}}>Forgot password?</button>}
+          {(authMode === "login" || authMode === "register") && <p className="switch">
             {authMode === "register"
               ? "Already have a workspace?"
               : "New to Velrona One?"}{" "}
@@ -2178,7 +2242,8 @@ export default function Home() {
             >
               {authMode === "register" ? "Sign in" : "Create one"}
             </button>
-          </p>
+          </p>}
+          {(authMode === "forgot" || authMode === "reset") && <button className="auth-forgot-link" type="button" onClick={() => {setAuthMode("login");setAuthResetToken("");setMessage("");history.replaceState({},"",window.location.pathname);}}>Back to sign in</button>}
         </section>
       </main>
     );
@@ -2571,6 +2636,8 @@ export default function Home() {
           <div className="topbar-right">
             {workspaces.length>1&&<label className="mobile-workspace-switch"><span>Workspace</span><Select aria-label="Switch workspace" value={organization?.id||""} onChange={event=>void switchWorkspace(event.target.value)}>{workspaces.map(workspace=><option key={workspace.id} value={workspace.id}>{workspace.trade_name||workspace.name} · {workspace.role}</option>)}</Select></label>}
             {branches.length>0&&<div className="branch-topbar"><span>Branch</span><Select aria-label="Current branch" value={selectedBranchId||branches.find(b=>b.is_default)?.id||branches[0].id} onChange={event=>{const value=event.target.value;setSelectedBranchId(value);localStorage.setItem("velrona-one-current-branch",value);}}>{branches.map(branch=><option key={branch.id} value={branch.id}>{branch.name}</option>)}{["owner","admin","manager"].includes(permissions.role)&&<option value="all">All branches</option>}</Select></div>}
+            {!permissions.emailVerified&&<button className="email-verify-link" type="button" disabled={busy} onClick={resendEmailVerification}>Verify email</button>}
+            {supportHref&&<a className="support-link" href={supportHref} target="_blank" rel="noreferrer">Support</a>}
             <span className="status">
               <span /> All systems operational
             </span>
@@ -3736,9 +3803,9 @@ export default function Home() {
                 <div><h2>Workspace stock policy</h2><p className="muted">Drafts do not reserve or reduce stock. This setting is checked when an invoice is issued.</p></div>
                 <label className="setting-toggle"><input type="checkbox" checked={inventorySettings.allow_negative_stock} disabled={busy} onChange={(event) => setAllowNegativeStock(event.target.checked)} /><span><strong>Allow negative stock</strong><small>When off, issuing or editing an invoice that exceeds stock is blocked.</small></span></label>
               </section>}
-              {roleIn("owner","admin","manager","inventory_staff")&&<section className="panel inventory-demo-panel">
-                <div><h2>Trial sample data</h2><p className="muted">Sample products are labelled SAMPLE and are kept separate from customer-created products. Removing them is blocked once an invoice uses them.</p></div>
-                <div>{inventorySettings.sample_data_loaded_at ? <><span className="badge paid">Sample products loaded</span><button className="secondary-action" type="button" disabled={busy} onClick={removeSampleData}>Remove unused sample data</button></> : <button className="secondary-action" type="button" disabled={busy} onClick={loadSampleData}>Load sample data</button>}</div>
+              {roleIn("owner","admin")&&<section className="panel inventory-demo-panel">
+                <div><h2>Demo workspace data</h2><p className="muted">Load a realistic Indian trading sample with products, customers, suppliers, ledgers, invoices, purchases and expenses. Sample records are labelled and use the real stock and money ledgers. Later real activity is preserved when removing the sample.</p></div>
+                <div>{inventorySettings.sample_data_loaded_at ? <><span className="badge paid">Sample data loaded</span><button className="secondary-action" type="button" disabled={busy} onClick={removeSampleData}>Remove sample data</button></> : <button className="primary" type="button" disabled={busy} onClick={loadSampleData}>Load sample data</button>}</div>
               </section>}
 
               {showProductForm && (
