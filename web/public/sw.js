@@ -1,6 +1,6 @@
 /* Static shell only. Never cache navigations, API responses, or workspace data. */
 const CACHE_PREFIX = "velrona-shell-";
-const CACHE_NAME = `${CACHE_PREFIX}v1`;
+const CACHE_NAME = `${CACHE_PREFIX}v2`;
 const OFFLINE_URL = "/offline.html";
 const BRAND_ASSETS = [
   OFFLINE_URL,
