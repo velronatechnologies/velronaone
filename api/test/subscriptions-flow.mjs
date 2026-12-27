@@ -48,6 +48,7 @@ const gateway = createServer(async (req, res) => {
       razorpayCustomers.push(customer); createdCustomerEmails.push(customer.email); res.end(JSON.stringify(customer));
     }
   }
+  else if (path.startsWith("/customers/") && req.method === "GET") { const customerId = decodeURIComponent(path.slice("/customers/".length)); const customer = razorpayCustomers.find(item => item.id === customerId); if (customer) res.end(JSON.stringify(customer)); else { res.statusCode = 404; res.end(JSON.stringify({ error: { description: "customer not found" } })); } }
   else if (path === "/plans" && req.method === "POST") { const planId = `plan_test_${randomUUID()}`; createdPlanBodies.push(parsedBody); createdPlans.set(planId, { id: planId, ...parsedBody }); res.end(JSON.stringify({ id: planId })); }
   else if (path.startsWith("/plans/") && req.method === "GET") { const plan = createdPlans.get(decodeURIComponent(path.slice("/plans/".length))); if (plan) res.end(JSON.stringify(plan)); else { res.statusCode = 404; res.end(JSON.stringify({ error: { description: "plan not found" } })); } }
   else if (path.startsWith("/subscriptions/") && !path.endsWith("/cancel") && req.method === "POST") { scheduledPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: testSubscriptionId, status: "active" })); }
@@ -163,6 +164,24 @@ try {
   assert.match(serverLogs, /"event":"razorpay_subscription_verify_payment".*"paymentStatus":"refunded".*"paymentAmountPaise":500.*"paymentSubscriptionIdPresent":false.*"paymentSubscriptionMatches":null/);
   assert.match(serverLogs, /"event":"razorpay_subscription_verify_fallback_details".*"paymentStatus":"refunded".*"fetchedSubscriptionCustomerMatches":true/);
   await resetTrialForCheckoutRetry();
+  const staleCustomerId = `cus_stale_${randomUUID()}`;
+  await db.query("UPDATE core.subscriptions SET razorpay_customer_id=$2 WHERE organization_id=$1", [owner.data.organizationId, staleCustomerId]);
+  const repairedCustomer = { id: `cus_repaired_${randomUUID()}`, email: createdCustomerEmails[0] };
+  razorpayCustomers.push(repairedCustomer);
+  const staleCustomerCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
+  assert.equal(staleCustomerCheckout.status, 201); assert.equal(staleCustomerCheckout.data.customerId, staleCustomerId);
+  const attemptCustomerBeforeVerify = await db.query("SELECT razorpay_customer_id FROM core.subscription_payments WHERE organization_id=$1 AND razorpay_subscription_id=$2", [owner.data.organizationId, staleCustomerCheckout.data.subscriptionId]);
+  assert.equal(attemptCustomerBeforeVerify.rows[0].razorpay_customer_id, staleCustomerId, "checkout attempt stores the exact customer id used for its subscription");
+  subscriptionCustomerIds.set(staleCustomerCheckout.data.subscriptionId, repairedCustomer.id);
+  paymentFixtures.set(testCustomerMismatchPaymentId, { status: "refunded", amount: 500 });
+  const staleCustomerAccepted = await request("/billing/verify", "POST", { razorpay_payment_id: testCustomerMismatchPaymentId, razorpay_subscription_id: staleCustomerCheckout.data.subscriptionId, razorpay_signature: "0".repeat(64), razorpay_key_id: "rzp_test_local_only" }, token);
+  assert.equal(staleCustomerAccepted.status, 201, JSON.stringify(staleCustomerAccepted.data));
+  const repairedWorkspaceCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [owner.data.organizationId]);
+  const repairedAttemptCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscription_payments WHERE organization_id=$1 AND razorpay_subscription_id=$2", [owner.data.organizationId, staleCustomerCheckout.data.subscriptionId]);
+  assert.equal(repairedWorkspaceCustomer.rows[0].razorpay_customer_id, repairedCustomer.id, "same-email provider customer repairs stale workspace id");
+  assert.equal(repairedAttemptCustomer.rows[0].razorpay_customer_id, repairedCustomer.id, "same-email provider customer repairs the attempt record id");
+  assert.match(serverLogs, /"event":"razorpay_subscription_customer_repaired".*"result":"same_workspace_billing_email"/);
+  await resetTrialForCheckoutRetry();
   const fullRefundCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(fullRefundCheckout.status, 201); subscriptionCustomerIds.set(fullRefundCheckout.data.subscriptionId, fullRefundCheckout.data.customerId);
   paymentFixtures.set(testFullRefundPaymentId, { status: "refunded", amount: 706584 });
@@ -170,7 +189,9 @@ try {
   assert.equal(fullRefund.status, 401, "a refunded full subscription charge is not a mandate authorization");
   assert.match(serverLogs, /"reason":"full_charge_refunded"/);
   const mismatchCustomerCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
-  assert.equal(mismatchCustomerCheckout.status, 201); subscriptionCustomerIds.set(mismatchCustomerCheckout.data.subscriptionId, `cus_wrong_${randomUUID()}`);
+  assert.equal(mismatchCustomerCheckout.status, 201);
+  const differentEmailCustomer = { id: `cus_wrong_${randomUUID()}`, email: "different-customer@example.test" };
+  razorpayCustomers.push(differentEmailCustomer); subscriptionCustomerIds.set(mismatchCustomerCheckout.data.subscriptionId, differentEmailCustomer.id);
   paymentFixtures.set(testCustomerMismatchPaymentId, { status: "refunded", amount: 500 });
   const customerMismatch = await request("/billing/verify", "POST", { razorpay_payment_id: testCustomerMismatchPaymentId, razorpay_subscription_id: mismatchCustomerCheckout.data.subscriptionId, razorpay_signature: "0".repeat(64), razorpay_key_id: "rzp_test_local_only" }, token);
   assert.equal(customerMismatch.status, 401, "the remote subscription must belong to this workspace's stored Razorpay customer");
@@ -278,7 +299,7 @@ try {
   const sharedStoredCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [shared.data.organizationId]);
   assert.equal(sharedStoredCustomer.rows[0].razorpay_customer_id, checkout.data.customerId, "shared-email match is stored only in the second workspace's subscription row");
   await db.end();
-  process.stdout.write("Subscription flow passed: checkout customer idempotency/isolation, server-stored subscription HMAC, ₹5 mandate fallback with plan verification, invalid-amount rejection, webhook raw-byte HMAC/diagnostics/idempotency, GST paise, owner-only billing, limits, and trial expiry.\n");
+  process.stdout.write("Subscription flow passed: checkout customer idempotency/isolation, attempt-scoped customer repair by billing email, ₹5 authorized/refunded mandate fallback, full-refund/customer/plan/status rejection, server-stored subscription HMAC, webhook probe/raw-byte diagnostics/idempotency, GST paise, owner-only billing, limits, and trial expiry.\n");
 } finally {
   server.kill("SIGTERM"); await new Promise(resolve => server.once("exit", resolve)); await new Promise(resolve => gateway.close(resolve));
 }

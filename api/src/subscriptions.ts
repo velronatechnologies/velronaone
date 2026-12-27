@@ -210,9 +210,9 @@ export class SubscriptionController {
     }
     // Razorpay's current Subscriptions integration guide says to use the subscription_id
     // stored by our server, not the razorpay_subscription_id echoed by Checkout.
-    const local = (await query<{ current_subscription_id: string | null; stored_subscription_id: string; razorpay_plan_id: string | null; razorpay_customer_id: string | null; trial_ends_at: Date | null; payment_id: string; plan: Plan; billing_cycle: Cycle; total_paise: string; receipt_number: string }>(
-      `SELECT s.razorpay_subscription_id AS current_subscription_id,s.razorpay_plan_id,s.razorpay_customer_id,s.trial_ends_at,p.razorpay_subscription_id AS stored_subscription_id,p.id AS payment_id,p.plan,p.billing_cycle,p.total_paise,p.receipt_number
-       FROM core.subscriptions s JOIN core.subscription_payments p ON p.organization_id=s.organization_id
+    const local = (await query<{ current_subscription_id: string | null; stored_subscription_id: string; razorpay_plan_id: string | null; attempt_customer_id: string | null; billing_email: string | null; trial_ends_at: Date | null; payment_id: string; plan: Plan; billing_cycle: Cycle; total_paise: string; receipt_number: string }>(
+      `SELECT s.razorpay_subscription_id AS current_subscription_id,s.razorpay_plan_id,p.razorpay_customer_id AS attempt_customer_id,o.billing_email,s.trial_ends_at,p.razorpay_subscription_id AS stored_subscription_id,p.id AS payment_id,p.plan,p.billing_cycle,p.total_paise,p.receipt_number
+       FROM core.subscriptions s JOIN core.subscription_payments p ON p.organization_id=s.organization_id JOIN core.organizations o ON o.id=s.organization_id
        WHERE s.organization_id=$1 AND p.razorpay_subscription_id=$2
        ORDER BY p.created_at DESC LIMIT 1`, [req.principal.organizationId, subscriptionId],
     )).rows[0];
@@ -254,6 +254,7 @@ export class SubscriptionController {
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason, paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, paymentCurrency: payment.currency || "missing" }));
       throw new UnauthorizedException("Razorpay has not confirmed this subscription authorization.");
     }
+    let verifiedProviderCustomerId: string | undefined;
     if (!signatureValid || mandateAuthorization || !paymentSubscriptionIdPresent) {
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "checking_provider_records", paymentIdPrefix: paymentId.slice(0, 8), subscriptionIdPrefix: local.stored_subscription_id.slice(0, 8), paymentStatus: payment.status, paymentAmountPaise: Number(payment.amount) || 0, paymentSubscriptionMatches }));
       let providerSubscription: any;
@@ -279,13 +280,31 @@ export class SubscriptionController {
       // Razorpay may refund its ₹5 setup mandate immediately and omit subscription_id
       // from that payment. The latest server-stored subscription and customer are the
       // authority; the recurring plan must still exactly match this checkout.
-      const customerMatches = Boolean(local.razorpay_customer_id) && providerCustomerId === local.razorpay_customer_id;
+      let customerMatches = Boolean(local.attempt_customer_id) && providerCustomerId === local.attempt_customer_id;
+      let customerEmailMatchesWorkspace = false;
+      const customerRepairNeeded = Boolean(providerCustomerId) && providerCustomerId !== local.attempt_customer_id;
+      if (!customerMatches && providerCustomerId && local.billing_email?.trim()) {
+        try {
+          const providerCustomer = await razorpay(`/customers/${encodeURIComponent(providerCustomerId)}`);
+          const providerEmail = typeof providerCustomer?.email === "string" ? providerCustomer.email.trim().toLowerCase() : "";
+          customerEmailMatchesWorkspace = Boolean(providerEmail) && providerEmail === local.billing_email.trim().toLowerCase();
+          customerMatches = customerEmailMatchesWorkspace;
+        } catch (error) {
+          const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
+          const providerError = error instanceof RazorpayApiError ? { httpStatus: error.statusCode, operation: error.operation, ...error.details } : undefined;
+          this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_customer_lookup", result: "failed", reason, providerError }));
+        }
+      }
+      if (customerMatches && providerCustomerId) verifiedProviderCustomerId = providerCustomerId;
       const paymentAmountMatches = mandateAuthorization || fullChargeCaptured;
-      this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_fallback_details", paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionIdPrefix: typeof providerSubscription?.id === "string" ? providerSubscription.id.slice(0, 8) : "missing", fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "missing", expectedPlanCycle: local.billing_cycle, expectedPlanPeriod: expectedPeriod, planMatches, subscriptionMatches, customerMatches, paymentAmountMatches }));
+      this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_fallback_details", paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionIdPrefix: typeof providerSubscription?.id === "string" ? providerSubscription.id.slice(0, 8) : "missing", customerMatchesAttempt: Boolean(local.attempt_customer_id) && providerCustomerId === local.attempt_customer_id, customerEmailMatchesWorkspace, customerRepairNeeded, fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "missing", expectedPlanCycle: local.billing_cycle, expectedPlanPeriod: expectedPeriod, planMatches, subscriptionMatches, customerMatches, paymentAmountMatches }));
       if (!planMatches || !subscriptionMatches || !customerMatches || !paymentAmountMatches) {
         const reason = !subscriptionMatches ? "subscription_status_or_id_mismatch" : !customerMatches ? "subscription_customer_mismatch" : !planMatches ? "plan_amount_or_cycle_mismatch" : "authorization_amount_mismatch";
         this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "rejected", reason, paymentStatus: payment.status, paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "unknown", expectedPlanCycle: local.billing_cycle, expectedPeriod }));
         throw new UnauthorizedException("Razorpay payment, subscription, or plan does not match this workspace checkout.");
+      }
+      if (customerRepairNeeded && customerEmailMatchesWorkspace) {
+        this.logger.log(JSON.stringify({ event: "razorpay_subscription_customer_repaired", result: "same_workspace_billing_email", providerCustomerIdPrefix: String(providerCustomerId).slice(0, 8) }));
       }
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "accepted", signatureMismatch: !signatureValid, paymentStatus: payment.status, paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, customerMatches, expectedPlanAmountPaise: expectedTotal, fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanCycle: local.billing_cycle, fetchedPlanPeriod: providerPlan.period, subscriptionStatus: providerSubscription.status }));
     }
@@ -302,18 +321,19 @@ export class SubscriptionController {
         throw new UnauthorizedException("Payment record was not found.");
       }
       const mandateAuthorization = Number(payment.amount) === 500 && ["authorized", "refunded"].includes(payment.status);
+      const customerIdToSave = verifiedProviderCustomerId || record.razorpay_customer_id;
       if (!mandateAuthorization && (payment.status !== "captured" || Number(payment.amount) !== Number(record.total_paise) || payment.currency !== "INR")) {
         this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "amount_or_currency_mismatch" }));
         throw new UnauthorizedException("Razorpay payment amount or currency does not match this workspace checkout.");
       }
       if (mandateAuthorization) {
-        await client.query("UPDATE core.subscription_payments SET status='authorized',razorpay_payment_id=$2 WHERE id=$1", [record.id, paymentId]);
-        await client.query("UPDATE core.subscriptions SET plan=$2,billing_cycle=$3,status='active',period_start=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END,period_end=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END+CASE WHEN $3='annual' THEN interval '1 year' ELSE interval '1 month' END,grace_until=NULL,cancel_at_period_end=false,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, record.plan, record.billing_cycle]);
+        await client.query("UPDATE core.subscription_payments SET status='authorized',razorpay_payment_id=$2,razorpay_customer_id=$3 WHERE id=$1", [record.id, paymentId, customerIdToSave]);
+        await client.query("UPDATE core.subscriptions SET razorpay_customer_id=$2,plan=$3,billing_cycle=$4,status='active',period_start=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END,period_end=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END+CASE WHEN $4='annual' THEN interval '1 year' ELSE interval '1 month' END,grace_until=NULL,cancel_at_period_end=false,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customerIdToSave, record.plan, record.billing_cycle]);
         await client.query("UPDATE core.licenses SET status='active',expires_at=CASE WHEN (SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1)>now() THEN (SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1) ELSE now() END+CASE WHEN $2='annual' THEN interval '1 year' ELSE interval '1 month' END WHERE organization_id=$1", [req.principal.organizationId, record.billing_cycle]);
         return { receipt: record.receipt_number as string, status: "authorized" };
       }
-      await client.query("UPDATE core.subscription_payments SET status='captured',razorpay_payment_id=$2,paid_at=now() WHERE id=$1", [record.id, paymentId]);
-      await client.query("UPDATE core.subscriptions SET plan=$2,billing_cycle=$3,status='active',period_start=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END,period_end=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END+CASE WHEN $3='annual' THEN interval '1 year' ELSE interval '1 month' END,grace_until=NULL,cancel_at_period_end=false,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, record.plan, record.billing_cycle]);
+      await client.query("UPDATE core.subscription_payments SET status='captured',razorpay_payment_id=$2,razorpay_customer_id=$3,paid_at=now() WHERE id=$1", [record.id, paymentId, customerIdToSave]);
+      await client.query("UPDATE core.subscriptions SET razorpay_customer_id=$2,plan=$3,billing_cycle=$4,status='active',period_start=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END,period_end=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END+CASE WHEN $4='annual' THEN interval '1 year' ELSE interval '1 month' END,grace_until=NULL,cancel_at_period_end=false,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customerIdToSave, record.plan, record.billing_cycle]);
       await client.query("UPDATE core.licenses SET status='active',expires_at=CASE WHEN (SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1)>now() THEN (SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1) ELSE now() END+CASE WHEN $2='annual' THEN interval '1 year' ELSE interval '1 month' END WHERE organization_id=$1", [req.principal.organizationId, record.billing_cycle]);
       return { receipt: record.receipt_number as string, status: "captured" };
     });
