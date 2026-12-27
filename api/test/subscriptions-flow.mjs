@@ -6,10 +6,14 @@ import { Client } from "pg";
 
 const databaseUrl = process.env.DATABASE_URL;
 const testPaymentId = `pay_test_${randomUUID()}`;
+const testAuthorizationPaymentId = `pay_auth_${randomUUID()}`;
+const testMismatchedPaymentId = `pay_mismatch_${randomUUID()}`;
 let testSubscriptionId = `sub_test_${randomUUID()}`;
 let subscriptionCreateCount = 0;
 let subscriptionRequestBody;
 const createdPlanBodies = [];
+const createdPlans = new Map();
+const subscriptionPlanIds = new Map();
 const scheduledPlanBodies = [];
 const razorpayCustomers = [];
 const createdCustomerEmails = [];
@@ -38,16 +42,20 @@ const gateway = createServer(async (req, res) => {
       razorpayCustomers.push(customer); createdCustomerEmails.push(customer.email); res.end(JSON.stringify(customer));
     }
   }
-  else if (path === "/plans") { createdPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: `plan_test_${randomUUID()}` })); }
+  else if (path === "/plans" && req.method === "POST") { const planId = `plan_test_${randomUUID()}`; createdPlanBodies.push(parsedBody); createdPlans.set(planId, { id: planId, ...parsedBody }); res.end(JSON.stringify({ id: planId })); }
+  else if (path.startsWith("/plans/") && req.method === "GET") { const plan = createdPlans.get(decodeURIComponent(path.slice("/plans/".length))); if (plan) res.end(JSON.stringify(plan)); else { res.statusCode = 404; res.end(JSON.stringify({ error: { description: "plan not found" } })); } }
   else if (path.startsWith("/subscriptions/") && !path.endsWith("/cancel") && req.method === "POST") { scheduledPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: testSubscriptionId, status: "active" })); }
   else if (path === "/subscriptions" && req.method === "POST") {
     if (parsedBody.customer_notify !== true || parsedBody.quantity !== 1) {
       res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "customer_notify must be boolean", field: "customer_notify", source: "business", step: "payment_initiation" } }));
-    } else { subscriptionCreateCount++; if (subscriptionCreateCount > 1) testSubscriptionId = `sub_test_${randomUUID()}`; subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: `https://rzp.test/${testSubscriptionId}` })); }
+    } else { subscriptionCreateCount++; if (subscriptionCreateCount > 1) testSubscriptionId = `sub_test_${randomUUID()}`; subscriptionPlanIds.set(testSubscriptionId, parsedBody.plan_id); subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, plan_id: parsedBody.plan_id, status: "authenticated", short_url: `https://rzp.test/${testSubscriptionId}` })); }
   }
+  else if (path.startsWith("/subscriptions/") && req.method === "GET") { const subId = decodeURIComponent(path.slice("/subscriptions/".length)); const planId = subscriptionPlanIds.get(subId); if (planId) res.end(JSON.stringify({ id: subId, plan_id: planId, status: "authenticated" })); else { res.statusCode = 404; res.end(JSON.stringify({ error: { description: "subscription not found" } })); } }
   else if (path === `/subscriptions/${testSubscriptionId}/cancel`) res.end(JSON.stringify({ id: testSubscriptionId, status: "cancelled" }));
   else if (path === `/subscriptions/${testSubscriptionId}` && req.method === "POST") res.end(JSON.stringify({ id: testSubscriptionId, status: "active" }));
   else if (path === `/payments/${testPaymentId}`) res.end(JSON.stringify({ id: testPaymentId, status: "captured", subscription_id: testSubscriptionId, amount: 706584, currency: "INR" }));
+  else if (path === `/payments/${testAuthorizationPaymentId}`) res.end(JSON.stringify({ id: testAuthorizationPaymentId, status: "authorized", subscription_id: testSubscriptionId, amount: 500, currency: "INR" }));
+  else if (path === `/payments/${testMismatchedPaymentId}`) res.end(JSON.stringify({ id: testMismatchedPaymentId, status: "captured", subscription_id: testSubscriptionId, amount: 100, currency: "INR" }));
   else { res.statusCode = 404; res.end(JSON.stringify({ error: "not found" })); }
 });
 await new Promise(resolve => gateway.listen(0, "127.0.0.1", resolve));
@@ -57,7 +65,8 @@ const jwtSecret = randomBytes(48).toString("base64url");
   const keySecret = `test_${randomBytes(20).toString("hex")}`;
 const webhookSecret = `test_${randomBytes(20).toString("hex")}`;
   let serverLogs = "";
-  const server = spawn("node", ["-r", "ts-node/register/transpile-only", "src/main.ts"], { cwd: new URL("..", import.meta.url), stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, HOST: "127.0.0.1", PORT: String(apiPort), NODE_ENV: "test", RAZORPAY_KEY_ID: "rzp_test_local_only", RAZORPAY_KEY_SECRET: `  ${keySecret}  `, RAZORPAY_WEBHOOK_SECRET: `  ${webhookSecret}  `, RAZORPAY_API_BASE_URL: `http://127.0.0.1:${gatewayPort}`, BUSINESS_STATE_CODE: "33" } });
+  const server = spawn("node", ["-r", "ts-node/register/transpile-only", "src/main.ts"], { cwd: new URL("..", import.meta.url), stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, HOST: "127.0.0.1", PORT: String(apiPort), NODE_ENV: "test", RAZORPAY_KEY_ID: "rzp_test_local_only", RAZORPAY_KEY_SECRET: `  ${keySecret}  `, RAZORPAY_WEBHOOK_SECRET: `  ${webhookSecret}  `, RAZORPAY_API_BASE_URL: `http://127.0.0.1:${gatewayPort}`, BUSINESS_STATE_CODE: "33" } });
+  server.stdout.on("data", chunk => { serverLogs += chunk.toString(); });
   server.stderr.on("data", chunk => { serverLogs += chunk.toString(); });
 const base = `http://127.0.0.1:${apiPort}`;
 async function request(path, method = "GET", body, token, headers = {}) {
@@ -120,14 +129,29 @@ try {
   assert.equal(subscriptionRequestBody?.customer_notify, true); assert.equal(subscriptionRequestBody?.quantity, 1);
   assert.ok(subscriptionRequestBody?.start_at > Math.floor(Date.now()/1000) + 13*86400, "trial subscription must start after the no-card free trial");
   const paySignature = createHmac("sha256", keySecret).update(`${testPaymentId}|${testSubscriptionId}`).digest("hex");
-  const wrong = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
-  assert.equal(wrong.status, 401); assert.match(wrong.data.message, /signature is invalid/i);
+  const fallback = await request("/billing/verify", "POST", { razorpay_payment_id: testAuthorizationPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
+  assert.equal(fallback.status, 201, JSON.stringify(fallback.data)); assert.equal(fallback.data.paymentStatus, "authorized", "₹5 mandate authorization is accepted only after the remote subscription and recurring plan match");
+  assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "active", "authoritative provider fallback activates the matching workspace subscription");
+  const authorizedHistory = await db.query("SELECT status,total_paise FROM core.subscription_payments WHERE organization_id=$1 AND razorpay_subscription_id=$2 ORDER BY created_at DESC LIMIT 1", [owner.data.organizationId, testSubscriptionId]);
+  assert.equal(authorizedHistory.rows[0].status, "authorized"); assert.equal(Number(authorizedHistory.rows[0].total_paise), 706584);
+  for (let attempt=0; attempt<20 && !serverLogs.includes("razorpay_subscription_verify_fallback"); attempt++) await new Promise(resolve=>setTimeout(resolve,25));
+  assert.match(serverLogs, /"event":"razorpay_subscription_verify_signature".*"signatureValid":false.*"expectedHmacPrefix":"[a-f0-9]{8}".*"receivedHmacPrefix":"00000000".*"keyIdPrefix":"rzp_test".*"keySecretLength":/);
+  assert.doesNotMatch(serverLogs, /0{64}/, "full received HMAC must not be logged");
+  assert.match(serverLogs, /"event":"razorpay_subscription_verify_fallback".*"result":"accepted".*"signatureMismatch":true/);
+  const wrong = await request("/billing/verify", "POST", { razorpay_payment_id: testMismatchedPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
+  assert.equal(wrong.status, 401); assert.match(wrong.data.message, /does not match/i);
   const rawEvent = Buffer.from(JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: testPaymentId, subscription_id: testSubscriptionId, amount: 706584, currency: "INR" } } } }));
   const eventSignature = createHmac("sha256", webhookSecret).update(rawEvent).digest("hex");
   const webhook1 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });
   const webhook2 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });
   assert.equal(webhook1.status, 201); assert.equal(webhook2.status, 201); assert.equal((await webhook2.json()).duplicate, true);
-  assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "active", "valid captured webhook activates the subscription after rejected signature verification");
+  assert.match(serverLogs, /"event":"razorpay_webhook_validation".*"signatureValid":true.*"subscriptionMatch":"found"/);
+  const reformattedEvent = Buffer.from(JSON.stringify(JSON.parse(rawEvent.toString("utf8")), null, 2));
+  const rawBodyMismatch = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature }, body: reformattedEvent });
+  assert.equal(rawBodyMismatch.status, 401, "webhook HMAC must use exact raw request bytes, not reserialized JSON");
+  for (let attempt=0; attempt<20 && !serverLogs.includes('"event":"razorpay_webhook_validation","eventType":"payment.captured","signatureValid":false'); attempt++) await new Promise(resolve=>setTimeout(resolve,25));
+  assert.match(serverLogs, /"event":"razorpay_webhook_validation".*"eventType":"payment\.captured".*"signatureValid":false.*"subscriptionMatch":"found"/);
+  assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "active", "valid captured webhook keeps the subscription active");
   const paid = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: paySignature }, token);
   assert.equal(paid.status, 201, JSON.stringify(paid.data)); assert.equal(paid.data.verified, true);
   const change = await request("/billing/checkout", "POST", { plan: "growth", cycle: "annual" }, token);
@@ -190,7 +214,7 @@ try {
   const sharedStoredCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [shared.data.organizationId]);
   assert.equal(sharedStoredCustomer.rows[0].razorpay_customer_id, checkout.data.customerId, "shared-email match is stored only in the second workspace's subscription row");
   await db.end();
-  process.stdout.write("Subscription flow passed: trial, GST paise, checkout customer create/reuse/existing-customer recovery, workspace isolation, shared-email behavior, mocked signature, webhook idempotency, owner-only billing, Starter limits, and read-only expiry.\n");
+  process.stdout.write("Subscription flow passed: checkout customer idempotency/isolation, server-stored subscription HMAC, ₹5 mandate fallback with plan verification, invalid-amount rejection, webhook raw-byte HMAC/diagnostics/idempotency, GST paise, owner-only billing, limits, and trial expiry.\n");
 } finally {
   server.kill("SIGTERM"); await new Promise(resolve => server.once("exit", resolve)); await new Promise(resolve => gateway.close(resolve));
 }
