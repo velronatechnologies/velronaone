@@ -446,6 +446,11 @@ function ProductLanding({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoMessage, setDemoMessage] = useState("");
+  function displayPilotPrice(value: string) {
+    const price = value.trim();
+    if (/^₹/.test(price) || !/^\d[\d,]*(?:\.\d+)?(?:\s*\/\s*month)?$/i.test(price)) return price;
+    return `₹${price.replace(/\s*\/\s*month$/i, "")}/month`;
+  }
   useEffect(() => {
     if (demoOpen) document.getElementById("pilot-demo-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
   }, [demoOpen]);
@@ -720,7 +725,7 @@ function ProductLanding({
             ["Starter",process.env.NEXT_PUBLIC_PRICE_STARTER || "₹499/month","Billing, stock and customer records"],
             ["Business",process.env.NEXT_PUBLIC_PRICE_BUSINESS || "₹999/month","Purchases, collections and daily reports"],
             ["Multi-branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH || "₹1,999/month","Branch-wise operations and stock movement"],
-          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{price.trim()}</strong><button className="product-button product-button-dark" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">→</span></button></article>)}
+          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{displayPilotPrice(price)}</strong><button className="product-button product-button-dark" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">→</span></button></article>)}
         </div>
         {demoOpen && <section className="pilot-demo-form-wrap" id="pilot-demo-contact" aria-labelledby="pilot-demo-title"><div><p className="product-eyebrow">BOOK A DEMO</p><h3 id="pilot-demo-title">Choose how to reach us.</h3><p>Speak with the Velrona One team or send a demo request.</p><div className="pilot-demo-contact-actions">{demoHref && <a className="product-button product-button-dark" href={demoHref} target="_blank" rel="noreferrer">WhatsApp us <span aria-hidden="true">↗</span></a>}<a className="product-button product-button-light" href="tel:+914224802421">Call 0422-4802421</a></div></div><form className="pilot-demo-form" onSubmit={submitDemoRequest}><label>Your name<input name="name" required maxLength={120} autoComplete="name" /></label><label>Work email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label><label>Company<input name="company" required maxLength={160} autoComplete="organization" /></label><label>Phone <span>(optional)</span><input name="phone" type="tel" maxLength={40} autoComplete="tel" /></label><label className="pilot-demo-message">What would you like to see? <span>(optional)</span><textarea name="message" maxLength={1000} rows={3}/></label><div className="pilot-demo-actions"><button className="product-button product-button-dark" disabled={demoBusy}>{demoBusy ? "Sending…" : "Send request"} <span aria-hidden="true">→</span></button><button className="product-signin" type="button" onClick={() => setDemoOpen(false)}>Close</button></div>{demoMessage && <p className="pilot-demo-feedback" role="status">{demoMessage}</p>}</form></section>}
       </section>
