@@ -140,8 +140,11 @@ try {
   assert.match(serverLogs, /"event":"razorpay_subscription_verify_fallback".*"result":"accepted".*"signatureMismatch":true/);
   const wrong = await request("/billing/verify", "POST", { razorpay_payment_id: testMismatchedPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
   assert.equal(wrong.status, 401); assert.match(wrong.data.message, /does not match/i);
-  const rawEvent = Buffer.from(JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: testPaymentId, subscription_id: testSubscriptionId, amount: 706584, currency: "INR" } } } }));
+  const rawEvent = Buffer.from(JSON.stringify({ entity: "event", account_id: "acc_test_fixture", event: "payment.captured", contains: ["payment"], payload: { payment: { entity: { id: testPaymentId, entity: "payment", subscription_id: testSubscriptionId, amount: 706584, currency: "INR", status: "captured", captured: true } } }, created_at: Math.floor(Date.now()/1000) }));
   const eventSignature = createHmac("sha256", webhookSecret).update(rawEvent).digest("hex");
+  const keySecretWebhookSignature = createHmac("sha256", keySecret).update(rawEvent).digest("hex");
+  const wrongWebhookSecret = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": keySecretWebhookSignature }, body: rawEvent });
+  assert.equal(wrongWebhookSecret.status, 401, "the API key secret must not substitute for the webhook signing secret");
   const webhook1 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });
   const webhook2 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });
   assert.equal(webhook1.status, 201); assert.equal(webhook2.status, 201); assert.equal((await webhook2.json()).duplicate, true);
