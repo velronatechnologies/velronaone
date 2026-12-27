@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, MouseEvent, useCallback, useEffect, useState } from "react";
 import PosView from "./pos";
 import MoneyView from "./money";
 import BranchesView from "./branches";
@@ -443,8 +443,16 @@ function ProductLanding({
   const demoText = "Hello Velrona One, I would like to book a product demo.";
   const demoHref = supportNumber ? `https://wa.me/${supportNumber}?text=${encodeURIComponent(demoText)}` : "";
   const [demoOpen, setDemoOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoMessage, setDemoMessage] = useState("");
+  useEffect(() => {
+    if (demoOpen) document.getElementById("pilot-demo-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }, [demoOpen]);
+  function openDemo() { setMobileMenuOpen(false); setDemoMessage(""); setDemoOpen(true); }
+  function closeFeatures(event: MouseEvent<HTMLAnchorElement>) {
+    event.currentTarget.closest("details")?.removeAttribute("open");
+  }
   async function submitDemoRequest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -465,17 +473,22 @@ function ProductLanding({
           <img className="product-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </a>
         <nav className="product-nav" aria-label="Product navigation">
-          <a href="#features">Features</a>
-          <a href="#billing">Billing &amp; GST</a>
-          <a href="#pos">Barcode POS</a>
-          <a href="#inventory">Inventory &amp; stock</a>
-          <a href="#purchasing">Purchases &amp; suppliers</a>
-          <a href="#collections">Collections</a>
-          <a href="#workflow">How it works</a>
-          <a href="#pricing">Pilot pricing</a>
+          <details className="product-features-menu">
+            <summary>Features <span aria-hidden="true">⌄</span></summary>
+            <div className="product-features-dropdown">
+              <a href="#features" onClick={closeFeatures}>All features</a>
+              <a href="#billing" onClick={closeFeatures}>Billing &amp; GST</a>
+              <a href="#pos" onClick={closeFeatures}>Barcode POS</a>
+              <a href="#inventory" onClick={closeFeatures}>Inventory &amp; stock</a>
+              <a href="#purchasing" onClick={closeFeatures}>Purchases &amp; suppliers</a>
+              <a href="#collections" onClick={closeFeatures}>Collections</a>
+              <a href="#workflow" onClick={closeFeatures}>How it works</a>
+            </div>
+          </details>
+          <a href="#pricing">Pricing</a>
         </nav>
         <div className="product-header-actions">
-          {demoHref ? <a className="product-signin" href={demoHref} target="_blank" rel="noreferrer">Book a demo</a> : <button className="product-signin" type="button" onClick={() => { setDemoOpen(true); setDemoMessage(""); }}>Book a demo</button>}
+          <button className="product-signin" type="button" onClick={openDemo}>Book a demo</button>
           <button className="product-signin" onClick={onSignIn}>
             Sign in
           </button>
@@ -483,6 +496,22 @@ function ProductLanding({
             Start free trial <span aria-hidden="true">→</span>
           </button>
         </div>
+        <button className="product-mobile-menu-toggle" type="button" aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={mobileMenuOpen} aria-controls="product-mobile-menu" onClick={() => setMobileMenuOpen(open => !open)}>
+          <span aria-hidden="true">{mobileMenuOpen ? "×" : "☰"}</span>
+        </button>
+        {mobileMenuOpen && <nav className="product-mobile-menu" id="product-mobile-menu" aria-label="Mobile product navigation">
+          <a href="#features" onClick={() => setMobileMenuOpen(false)}>Features</a>
+          <a href="#billing" onClick={() => setMobileMenuOpen(false)}>Billing &amp; GST</a>
+          <a href="#pos" onClick={() => setMobileMenuOpen(false)}>Barcode POS</a>
+          <a href="#inventory" onClick={() => setMobileMenuOpen(false)}>Inventory &amp; stock</a>
+          <a href="#purchasing" onClick={() => setMobileMenuOpen(false)}>Purchases &amp; suppliers</a>
+          <a href="#collections" onClick={() => setMobileMenuOpen(false)}>Collections</a>
+          <a href="#workflow" onClick={() => setMobileMenuOpen(false)}>How it works</a>
+          <a href="#pricing" onClick={() => setMobileMenuOpen(false)}>Pricing</a>
+          <button type="button" onClick={openDemo}>Book a demo</button>
+          <button type="button" onClick={() => { setMobileMenuOpen(false); onSignIn(); }}>Sign in</button>
+          <button className="product-button product-button-dark" type="button" onClick={() => { setMobileMenuOpen(false); onCreateWorkspace(); }}>Start free trial <span aria-hidden="true">→</span></button>
+        </nav>}
       </header>
 
       <section className="product-hero" id="top">
@@ -503,7 +532,7 @@ function ProductLanding({
             <a className="product-text-link" href="#features">
               Explore features <span aria-hidden="true">↓</span>
             </a>
-            {demoHref ? <a className="product-text-link" href={demoHref} target="_blank" rel="noreferrer">Book a demo <span aria-hidden="true">↗</span></a> : <button className="product-text-link product-demo-open" type="button" onClick={() => { setDemoOpen(true); setDemoMessage(""); }}>Book a demo <span aria-hidden="true">↗</span></button>}
+            <button className="product-text-link product-demo-open" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">↗</span></button>
           </div>
           <p className="product-trial-note">Start with a 30-day trial. No card required.</p>
         </div>
@@ -688,12 +717,12 @@ function ProductLanding({
         </div>
         <div className="pilot-pricing-grid">
           {([
-            ["Starter",process.env.NEXT_PUBLIC_PRICE_STARTER,"Billing, stock and customer records"],
-            ["Business",process.env.NEXT_PUBLIC_PRICE_BUSINESS,"Purchases, collections and daily reports"],
-            ["Multi-branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH,"Branch-wise operations and stock movement"],
-          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{price?.trim() || "Pilot pricing — talk to us"}</strong>{demoHref ? <a className="product-button product-button-dark" href={demoHref} target="_blank" rel="noreferrer">Book a demo <span aria-hidden="true">→</span></a> : <button className="product-button product-button-dark" type="button" onClick={() => { setDemoOpen(true); setDemoMessage(""); }}>Book a demo <span aria-hidden="true">→</span></button>}</article>)}
+            ["Starter",process.env.NEXT_PUBLIC_PRICE_STARTER || "₹499/month","Billing, stock and customer records"],
+            ["Business",process.env.NEXT_PUBLIC_PRICE_BUSINESS || "₹999/month","Purchases, collections and daily reports"],
+            ["Multi-branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH || "₹1,999/month","Branch-wise operations and stock movement"],
+          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{price.trim()}</strong><button className="product-button product-button-dark" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">→</span></button></article>)}
         </div>
-        {!supportNumber && demoOpen && <section className="pilot-demo-form-wrap" aria-labelledby="pilot-demo-title"><div><p className="product-eyebrow">DEMO REQUEST</p><h3 id="pilot-demo-title">Tell us how to reach you.</h3><p>We’ll follow up using the contact details you share here.</p></div><form className="pilot-demo-form" onSubmit={submitDemoRequest}><label>Your name<input name="name" required maxLength={120} autoComplete="name" /></label><label>Work email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label><label>Company<input name="company" required maxLength={160} autoComplete="organization" /></label><label>Phone <span>(optional)</span><input name="phone" type="tel" maxLength={40} autoComplete="tel" /></label><label className="pilot-demo-message">What would you like to see? <span>(optional)</span><textarea name="message" maxLength={1000} rows={3}/></label><div className="pilot-demo-actions"><button className="product-button product-button-dark" disabled={demoBusy}>{demoBusy ? "Sending…" : "Send request"} <span aria-hidden="true">→</span></button><button className="product-signin" type="button" onClick={() => setDemoOpen(false)}>Close</button></div>{demoMessage && <p className="pilot-demo-feedback" role="status">{demoMessage}</p>}</form></section>}
+        {demoOpen && <section className="pilot-demo-form-wrap" id="pilot-demo-contact" aria-labelledby="pilot-demo-title"><div><p className="product-eyebrow">BOOK A DEMO</p><h3 id="pilot-demo-title">Choose how to reach us.</h3><p>Speak with the Velrona One team or send a demo request.</p><div className="pilot-demo-contact-actions">{demoHref && <a className="product-button product-button-dark" href={demoHref} target="_blank" rel="noreferrer">WhatsApp us <span aria-hidden="true">↗</span></a>}<a className="product-button product-button-light" href="tel:+914224802421">Call 0422-4802421</a></div></div><form className="pilot-demo-form" onSubmit={submitDemoRequest}><label>Your name<input name="name" required maxLength={120} autoComplete="name" /></label><label>Work email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label><label>Company<input name="company" required maxLength={160} autoComplete="organization" /></label><label>Phone <span>(optional)</span><input name="phone" type="tel" maxLength={40} autoComplete="tel" /></label><label className="pilot-demo-message">What would you like to see? <span>(optional)</span><textarea name="message" maxLength={1000} rows={3}/></label><div className="pilot-demo-actions"><button className="product-button product-button-dark" disabled={demoBusy}>{demoBusy ? "Sending…" : "Send request"} <span aria-hidden="true">→</span></button><button className="product-signin" type="button" onClick={() => setDemoOpen(false)}>Close</button></div>{demoMessage && <p className="pilot-demo-feedback" role="status">{demoMessage}</p>}</form></section>}
       </section>
 
       <section className="product-cta">
@@ -706,7 +735,7 @@ function ProductLanding({
         <a className="product-brand" href="https://www.velrona.com/">
           <img className="product-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </a>
-        <div><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="/contact">Contact</a></div>
+        <div><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="/contact">Contact</a>{demoHref && <a href={demoHref} target="_blank" rel="noreferrer">WhatsApp support</a>}<a href="tel:+914224802421">Call 0422-4802421</a></div>
         <small>© {new Date().getFullYear()} Velrona Technologies Private Limited</small>
       </footer>
     </main>
@@ -2638,6 +2667,7 @@ export default function Home() {
             {branches.length>0&&<div className="branch-topbar"><span>Branch</span><Select aria-label="Current branch" value={selectedBranchId||branches.find(b=>b.is_default)?.id||branches[0].id} onChange={event=>{const value=event.target.value;setSelectedBranchId(value);localStorage.setItem("velrona-one-current-branch",value);}}>{branches.map(branch=><option key={branch.id} value={branch.id}>{branch.name}</option>)}{["owner","admin","manager"].includes(permissions.role)&&<option value="all">All branches</option>}</Select></div>}
             {!permissions.emailVerified&&<button className="email-verify-link" type="button" disabled={busy} onClick={resendEmailVerification}>Verify email</button>}
             {supportHref&&<a className="support-link" href={supportHref} target="_blank" rel="noreferrer">Support</a>}
+            <a className="support-call-link" href="tel:+914224802421">Call 0422-4802421</a>
             <span className="status">
               <span /> All systems operational
             </span>
