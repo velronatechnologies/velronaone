@@ -73,20 +73,33 @@ try {
   });
   await send("Page.enable");
   await send("Runtime.enable");
+  await send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `if (location.origin === ${JSON.stringify(origin)}) {
+      localStorage.setItem("velrona_token", "checkout-ui-test-token");
+      const realFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === "string" ? input : input.url;
+        if (url.includes("/api/billing/quote")) return Promise.resolve(new Response(JSON.stringify({ plan: "starter", cycle: "annual", taxablePaise: 598800, cgstPaise: 53892, sgstPaise: 53892, igstPaise: 0, totalPaise: 706584, configured: false, taxStateConfigured: true, founding: false }), { status: 200, headers: { "content-type": "application/json" } }));
+        return realFetch(input, init);
+      };
+    }`,
+  });
   await send("Page.navigate", { url: `${origin}/checkout?plan=starter&cycle=annual` });
 
   let selected;
+  let annualQuoteVisible = false;
   for (let attempt = 0; attempt < 60; attempt++) {
     const result = await send("Runtime.evaluate", {
-      expression: "JSON.stringify(Array.from(document.querySelectorAll('select')).map(select => select.value))",
+      expression: "JSON.stringify({selected:Array.from(document.querySelectorAll('select')).map(select => select.value),annualQuote:document.body.innerText.includes('billed annually')})",
       returnByValue: true,
     });
-    try { selected = JSON.parse(result.result.value); } catch {}
-    if (selected?.[0] === "starter" && selected?.[1] === "annual") break;
+    try { const value = JSON.parse(result.result.value); selected = value.selected; annualQuoteVisible = value.annualQuote; } catch {}
+    if (selected?.[0] === "starter" && selected?.[1] === "annual" && annualQuoteVisible) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.deepEqual(selected, ["starter", "annual"], "clean-browser checkout URL must select Starter and Annual after hydration");
-  process.stdout.write("Checkout component test passed: exact annual Starter URL selects [starter, annual] in a clean Chromium context.\n");
+  assert.equal(annualQuoteVisible, true, "signed-in state must request and render the annual quote, not monthly billing");
+  process.stdout.write("Checkout component test passed: signed-in clean Chromium context selects Starter / Annual and renders the annual quote for the exact checkout URL.\n");
 } finally {
   socket?.close();
   for (const child of [browser, server]) {
