@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import PosView from "./pos";
 import MoneyView from "./money";
 import BranchesView from "./branches";
+import PwaInstallHint from "./pwa-install-hint";
 import { Button, Select, SidebarItem } from "./ui";
 
 declare global {
@@ -681,6 +682,7 @@ export default function Home() {
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>("checking");
   const [selectedModule, setSelectedModule] = useState<"billing" | "inventory" | null>(null);
   const [tab, setTab] = useState<Tab>("overview");
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [branches,setBranches]=useState<BranchOption[]>([]);
   const [selectedBranchId,setSelectedBranchId]=useState("");
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -2310,6 +2312,16 @@ export default function Home() {
     ...navGroups.map((group) => ({ ...group, items: group.items.filter((key) => enabledKeys.has(key)) })).filter((group) => group.items.length),
     ...(platformAdmin ? [{ label: "PLATFORM", items: ["platform" as Tab] }] : []),
   ];
+  const mobileSalesTab: Tab = enabledKeys.has("pos") ? "pos" : "invoices";
+  const mobileStockTab: Tab = enabledKeys.has("inventory") ? "inventory" : "core-reports";
+  const mobileCustomerTab: Tab = enabledKeys.has("receivables") ? "receivables" : "customers";
+  const mobileMainTabs = new Set<Tab>(["overview", mobileSalesTab, mobileStockTab, mobileCustomerTab]);
+  const mobileNavItems = [
+    { key: "overview" as Tab, label: "Dashboard" },
+    { key: mobileSalesTab, label: mobileSalesTab === "pos" ? "POS / Billing" : "Billing" },
+    { key: mobileStockTab, label: mobileStockTab === "inventory" ? "Inventory" : "Reports" },
+    { key: mobileCustomerTab, label: mobileCustomerTab === "receivables" ? "Outstanding" : "Customers" },
+  ];
   const pendingCount = invoices.filter(
     (invoice) => invoice.status === "issued",
   ).length;
@@ -2505,6 +2517,7 @@ export default function Home() {
       </aside>
       <div className="main-wrap">
         <header className="topbar">
+          <a className="mobile-brand" href="#" aria-label="Velrona One home" onClick={(event) => { event.preventDefault(); setTab("overview"); setMobileMoreOpen(false); }}><img src="/icons/icon-192.png" alt="" /></a>
           <div className="search-wrap">
             <div className="searchbar">
               <span>⌕</span>
@@ -2556,6 +2569,7 @@ export default function Home() {
             )}
           </div>
           <div className="topbar-right">
+            {workspaces.length>1&&<label className="mobile-workspace-switch"><span>Workspace</span><Select aria-label="Switch workspace" value={organization?.id||""} onChange={event=>void switchWorkspace(event.target.value)}>{workspaces.map(workspace=><option key={workspace.id} value={workspace.id}>{workspace.trade_name||workspace.name} · {workspace.role}</option>)}</Select></label>}
             {branches.length>0&&<div className="branch-topbar"><span>Branch</span><Select aria-label="Current branch" value={selectedBranchId||branches.find(b=>b.is_default)?.id||branches[0].id} onChange={event=>{const value=event.target.value;setSelectedBranchId(value);localStorage.setItem("velrona-one-current-branch",value);}}>{branches.map(branch=><option key={branch.id} value={branch.id}>{branch.name}</option>)}{["owner","admin","manager"].includes(permissions.role)&&<option value="all">All branches</option>}</Select></div>}
             <span className="status">
               <span /> All systems operational
@@ -4611,6 +4625,12 @@ export default function Home() {
           )}
         </main>
       </div>
+      <PwaInstallHint />
+      <nav className="mobile-bottom-nav" aria-label="Mobile navigation">
+        {mobileNavItems.map((item) => <button key={item.key} type="button" className={tab === item.key ? "active" : ""} aria-current={tab === item.key ? "page" : undefined} onClick={() => { setTab(item.key); setSelected(null); setShowInlineCustomer(false); setMessage(""); setMobileMoreOpen(false); }}><NavIcon kind={item.key} /><span>{item.label}</span></button>)}
+        <button type="button" className={mobileMoreOpen ? "active" : ""} aria-expanded={mobileMoreOpen} aria-controls="mobile-more-menu" onClick={() => setMobileMoreOpen((open) => !open)}><span className="mobile-more-dots" aria-hidden="true">•••</span><span>More</span></button>
+      </nav>
+      {mobileMoreOpen && <div className="mobile-more-backdrop" onMouseDown={() => setMobileMoreOpen(false)}><section id="mobile-more-menu" className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="More sections" onMouseDown={(event) => event.stopPropagation()}><div className="mobile-more-heading"><strong>All sections</strong><button type="button" aria-label="Close menu" onClick={() => setMobileMoreOpen(false)}>×</button></div>{visibleNavGroups.map((group) => { const items = group.items.filter((key) => !mobileMainTabs.has(key)); if (!items.length) return null; return <div className="mobile-more-group" key={group.label}><span>{group.label}</span>{items.map((key) => { const item = nav.find((entry) => entry.key === key); if (!item) return null; return <button type="button" key={key} className={tab === key ? "active" : ""} onClick={() => { setTab(key); setSelected(null); setShowInlineCustomer(false); setMessage(""); setMobileMoreOpen(false); }}><NavIcon kind={key} /><span>{item.label}</span></button>; })}</div>; })}<div className="mobile-more-footer"><button type="button" onClick={() => { setMessage(""); setOnboardingStep("tools"); setMobileMoreOpen(false); }}>Switch tool</button><button type="button" onClick={signOut}>Sign out</button></div></section></div>}
       {selected && (
         <div className="modal-backdrop" onMouseDown={() => setSelected(null)}>
           <section
