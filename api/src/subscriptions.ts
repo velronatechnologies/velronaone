@@ -36,7 +36,7 @@ async function razorpay(path: string, init: RequestInit = {}) {
   const payload = await response.json().catch(() => ({})) as Record<string, any>;
   if (!response.ok) {
     const error = payload.error && typeof payload.error === "object" ? payload.error : {};
-    const operation = path === "/customers" ? "customer_create" : path === "/plans" ? "plan_create" : path === "/subscriptions" ? "subscription_create" : path.startsWith("/subscriptions/") ? "subscription_update" : path.startsWith("/payments/") ? "payment_fetch" : "provider_request";
+    const operation = path === "/customers" ? "customer_create" : path.startsWith("/customers?") ? "customer_list" : path === "/plans" ? "plan_create" : path === "/subscriptions" ? "subscription_create" : path.startsWith("/subscriptions/") ? "subscription_update" : path.startsWith("/payments/") ? "payment_fetch" : "provider_request";
     throw new RazorpayApiError(response.status, operation, {
       code: safeProviderText(error.code, 80),
       description: safeProviderText(error.description),
@@ -46,6 +46,40 @@ async function razorpay(path: string, init: RequestInit = {}) {
     });
   }
   return payload;
+}
+
+type RazorpayCustomer = { id: string; email?: string | null; contact?: string | null };
+const normalizedEmail = (value?: string | null) => value?.trim().toLowerCase() || "";
+const normalizedContact = (value?: string | null) => value?.replace(/\D/g, "") || "";
+
+async function findExistingRazorpayCustomer(email: string, contact?: string | null): Promise<RazorpayCustomer | undefined> {
+  const wantedEmail = normalizedEmail(email);
+  const wantedContact = normalizedContact(contact);
+  let contactMatch: RazorpayCustomer | undefined;
+  // Razorpay's customer list is merchant-wide. Reuse an existing customer only for the
+  // exact billing email (or, if no email match exists, an exact contact match). A shared
+  // billing email across workspaces intentionally maps to the same provider customer;
+  // each workspace still stores its own customer id in its own subscription row.
+  for (let skip = 0; skip < 10000; skip += 100) {
+    const page = await razorpay(`/customers?count=100&skip=${skip}`) as { items?: RazorpayCustomer[] };
+    const items = Array.isArray(page.items) ? page.items : [];
+    const emailMatch = items.find(item => normalizedEmail(item.email) === wantedEmail && wantedEmail);
+    if (emailMatch?.id) return emailMatch;
+    if (!contactMatch && wantedContact) contactMatch = items.find(item => normalizedContact(item.contact) === wantedContact && wantedContact);
+    if (items.length < 100) break;
+  }
+  return contactMatch;
+}
+
+async function resolveRazorpayCustomer(email: string, name: string, contact?: string | null): Promise<RazorpayCustomer> {
+  try {
+    return await razorpay("/customers", { method: "POST", body: JSON.stringify({ name, email, ...(contact ? { contact: contact.replace(/^\+/, "") } : {}), fail_existing: 0 }) }) as RazorpayCustomer;
+  } catch (error) {
+    if (!(error instanceof RazorpayApiError) || error.operation !== "customer_create" || !/customer already exists/i.test(error.details.description || "")) throw error;
+    const existing = await findExistingRazorpayCustomer(email, contact);
+    if (existing?.id) return existing;
+    throw error;
+  }
 }
 
 async function audit(org: string, actor: string, action: string, details: Record<string, unknown>) {
@@ -112,7 +146,7 @@ export class SubscriptionController {
       return { configured: false, message: "Payments are not configured yet. Please contact your workspace owner." };
     }
     if (!quote.taxStateConfigured) throw new BadRequestException("Configure BUSINESS_GSTIN or BUSINESS_STATE_CODE in the API environment and complete the workspace state before starting a GST checkout.");
-    const current = (await query<{ plan: string; billing_cycle: string; status: string; period_end: Date | null; trial_ends_at: Date | null; razorpay_subscription_id: string | null }>("SELECT plan,billing_cycle,status,period_end,trial_ends_at,razorpay_subscription_id FROM core.subscriptions WHERE organization_id=$1", [req.principal.organizationId])).rows[0];
+    const current = (await query<{ plan: string; billing_cycle: string; status: string; period_end: Date | null; trial_ends_at: Date | null; razorpay_subscription_id: string | null; razorpay_customer_id: string | null }>("SELECT plan,billing_cycle,status,period_end,trial_ends_at,razorpay_subscription_id,razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [req.principal.organizationId])).rows[0];
     if (current?.razorpay_subscription_id && ["active", "past_due"].includes(current.status) && current.plan === body.plan && current.billing_cycle === body.cycle) return { configured: true, alreadyActive: true, message: "This plan and billing cycle are already active." };
     if (current?.razorpay_subscription_id && ["active", "past_due"].includes(current.status) && (current.plan !== body.plan || current.billing_cycle !== body.cycle)) {
       const period = body.cycle === "annual" ? "yearly" : "monthly";
@@ -132,12 +166,19 @@ export class SubscriptionController {
     }
     const org = (await query<{ name: string; trade_name: string | null; billing_email: string | null; phone_e164: string | null }>("SELECT name,trade_name,billing_email,phone_e164 FROM core.organizations WHERE id=$1", [req.principal.organizationId])).rows[0];
     const user = (await query<{ email: string }>("SELECT email FROM core.users WHERE id=$1", [req.principal.userId])).rows[0];
-    let customer: any;
+    let customer: RazorpayCustomer;
     let plan: any;
     let subscription: any;
     const period = body.cycle === "annual" ? "yearly" : "monthly";
     try {
-      customer = await razorpay("/customers", { method: "POST", body: JSON.stringify({ name: org.trade_name || org.name, email: org.billing_email || user.email, ...(org.phone_e164 ? { contact: org.phone_e164.replace(/^\+/, "") } : {}), fail_existing: 0 }) });
+      customer = current?.razorpay_customer_id
+        ? { id: current.razorpay_customer_id }
+        : await resolveRazorpayCustomer(org.billing_email || user.email, org.trade_name || org.name, org.phone_e164);
+      // Persist as soon as the customer is known. If plan/subscription creation later
+      // fails, a retry reuses this id instead of issuing another create-customer call.
+      if (!current?.razorpay_customer_id) {
+        await query("UPDATE core.subscriptions SET razorpay_customer_id=$2,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customer.id]);
+      }
       plan = await razorpay("/plans", { method: "POST", body: JSON.stringify({ period, interval: 1, item: { name: `Velrona One ${body.plan} ${body.cycle}`, amount: quote.totalPaise, currency: "INR", description: "Velrona One workspace subscription including GST" } }) });
       this.logger.log(JSON.stringify({ event: "razorpay_plan_created", plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise, razorpayPeriod: period }));
       const startsAfterTrial = current?.status === "trialing" && current.trial_ends_at && current.trial_ends_at > new Date();

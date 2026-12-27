@@ -6,10 +6,14 @@ import { Client } from "pg";
 
 const databaseUrl = process.env.DATABASE_URL;
 const testPaymentId = `pay_test_${randomUUID()}`;
-const testSubscriptionId = `sub_test_${randomUUID()}`;
+let testSubscriptionId = `sub_test_${randomUUID()}`;
+let subscriptionCreateCount = 0;
 let subscriptionRequestBody;
 const createdPlanBodies = [];
 const scheduledPlanBodies = [];
+const razorpayCustomers = [];
+const createdCustomerEmails = [];
+let customerCreateRequests = 0;
 let failGatewayPath = null;
 const vectorSignature = createHmac("sha256", "secret").update("pay_29QQoUBi1t5a6Y|sub_8t8xXXL3fGt6Ag").digest("hex");
 assert.equal(vectorSignature, "81e566ca93540c3d614fe4cac1f51bd64e1c9e6fd287eeddb7da3a71f7a05a66");
@@ -20,13 +24,25 @@ const gateway = createServer(async (req, res) => {
   const path = req.url || "";
   const parsedBody = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
   if (path === failGatewayPath) { failGatewayPath = null; res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "mock provider rejected customer email owner-private@example.test", field: "test_field", source: "business", step: "payment_initiation" } })); }
-  else if (path === "/customers") res.end(JSON.stringify({ id: "cus_test_1" }));
+  else if (path.startsWith("/customers?") && req.method === "GET") {
+    const url = new URL(path, "http://127.0.0.1"); const skip = Number(url.searchParams.get("skip") || 0); const count = Number(url.searchParams.get("count") || 100);
+    res.end(JSON.stringify({ entity: "collection", count: razorpayCustomers.length, items: razorpayCustomers.slice(skip, skip + count) }));
+  }
+  else if (path === "/customers" && req.method === "POST") {
+    customerCreateRequests++;
+    const existing = razorpayCustomers.find(item => item.email?.toLowerCase() === String(parsedBody.email || "").toLowerCase());
+    if (existing) { res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "Customer already exists for the merchant", field: "email", source: "business", step: "customer_create" } })); }
+    else {
+      const customer = { id: `cus_test_${randomUUID()}`, email: parsedBody.email, contact: parsedBody.contact };
+      razorpayCustomers.push(customer); createdCustomerEmails.push(customer.email); res.end(JSON.stringify(customer));
+    }
+  }
   else if (path === "/plans") { createdPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: `plan_test_${randomUUID()}` })); }
   else if (path.startsWith("/subscriptions/") && !path.endsWith("/cancel") && req.method === "POST") { scheduledPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: testSubscriptionId, status: "active" })); }
   else if (path === "/subscriptions" && req.method === "POST") {
     if (parsedBody.customer_notify !== true || parsedBody.quantity !== 1) {
       res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "customer_notify must be boolean", field: "customer_notify", source: "business", step: "payment_initiation" } }));
-    } else { subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: "https://rzp.test/sub_test_1" })); }
+    } else { subscriptionCreateCount++; if (subscriptionCreateCount > 1) testSubscriptionId = `sub_test_${randomUUID()}`; subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: `https://rzp.test/${testSubscriptionId}` })); }
   }
   else if (path === `/subscriptions/${testSubscriptionId}/cancel`) res.end(JSON.stringify({ id: testSubscriptionId, status: "cancelled" }));
   else if (path === `/subscriptions/${testSubscriptionId}` && req.method === "POST") res.end(JSON.stringify({ id: testSubscriptionId, status: "active" }));
@@ -89,6 +105,15 @@ try {
   assert.match(serverLogs, /"httpStatus":400/); assert.match(serverLogs, /"operation":"subscription_create"/); assert.match(serverLogs, /"code":"BAD_REQUEST_ERROR"/); assert.match(serverLogs, /"field":"test_field"/); assert.match(serverLogs, /"source":"business"/); assert.match(serverLogs, /"step":"payment_initiation"/); assert.match(serverLogs, /\[redacted-email\]/); assert.doesNotMatch(serverLogs, /owner-private@example\.test/);
   const checkout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(checkout.status, 201, JSON.stringify(checkout.data)); assert.equal(checkout.data.subscriptionId, testSubscriptionId);
+  assert.equal(createdCustomerEmails.length, 1, "first checkout creates one Razorpay customer");
+  const storedCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [owner.data.organizationId]);
+  assert.equal(storedCustomer.rows[0].razorpay_customer_id, checkout.data.customerId, "customer id is persisted even after a failed subscription attempt");
+  const customerRequestsAfterFirstCheckout = customerCreateRequests;
+  const repeatedCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
+  assert.equal(repeatedCheckout.status, 201, JSON.stringify(repeatedCheckout.data));
+  assert.equal(repeatedCheckout.data.customerId, checkout.data.customerId, "second checkout reuses the workspace customer id");
+  assert.equal(customerCreateRequests, customerRequestsAfterFirstCheckout, "second checkout does not create a Razorpay customer again");
+
   assert.equal(createdPlanBodies.at(-1)?.period, "yearly", "annual checkout creates a yearly Razorpay plan");
   assert.deepEqual(createdPlanBodies.at(-1), { period: "yearly", interval: 1, item: { name: "Velrona One starter annual", amount: 706584, currency: "INR", description: "Velrona One workspace subscription including GST" } });
   assert.equal(subscriptionRequestBody?.customer_notify, true); assert.equal(subscriptionRequestBody?.quantity, 1);
@@ -139,8 +164,28 @@ try {
   assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "read_only");
   await db.query("UPDATE core.subscriptions SET status='active',period_end=now()-interval '1 minute' WHERE organization_id=$1", [owner.data.organizationId]);
   assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "read_only");
+
+  const otherOwnerEmail = `other-${id}@example.test`;
+  for (let index = 0; index < 100; index++) razorpayCustomers.push({ id: `cus_filler_${id}_${index}`, email: `filler-${id}-${index}@example.test`, contact: `91999900${String(index).padStart(4, "0")}` });
+  const preexisting = { id: `cus_existing_${randomUUID()}`, email: otherOwnerEmail, contact: "919999000002" };
+  razorpayCustomers.push(preexisting);
+  const recovered = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, other.data.token);
+  assert.equal(recovered.status, 201, `${JSON.stringify(recovered.data)}\n${serverLogs}`);
+  assert.equal(recovered.data.customerId, preexisting.id, "Customer already exists error recovers from the merchant customer list");
+  assert.notEqual(recovered.data.customerId, checkout.data.customerId, "different workspace email does not reuse another workspace's customer");
+  const otherStoredCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [other.data.organizationId]);
+  assert.equal(otherStoredCustomer.rows[0].razorpay_customer_id, preexisting.id, "recovered id is saved only on the matching workspace subscription");
+
+  const shared = await request("/auth/register", "POST", { organizationName: "Shared Email Subscription TEST", email: `shared-${id}@example.test`, password: "subscription-test-password-123", gstNotRegistered: true, countryCode: "IN", addressLine1: "Test only", city: "Chennai", state: "Tamil Nadu", postalCode: "600001" });
+  assert.equal(shared.status, 201);
+  await db.query("UPDATE core.organizations SET billing_email=$2 WHERE id=$1", [shared.data.organizationId, createdCustomerEmails[0]]);
+  const sharedCustomer = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, shared.data.token);
+  assert.equal(sharedCustomer.status, 201, JSON.stringify(sharedCustomer.data));
+  assert.equal(sharedCustomer.data.customerId, checkout.data.customerId, "same billing email intentionally shares provider customer identity across workspaces");
+  const sharedStoredCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [shared.data.organizationId]);
+  assert.equal(sharedStoredCustomer.rows[0].razorpay_customer_id, checkout.data.customerId, "shared-email match is stored only in the second workspace's subscription row");
   await db.end();
-  process.stdout.write("Subscription flow passed: trial, GST paise, mocked checkout/signature, tamper rejection, webhook idempotency, owner-only billing, Starter POS/user limits, and read-only expiry.\n");
+  process.stdout.write("Subscription flow passed: trial, GST paise, checkout customer create/reuse/existing-customer recovery, workspace isolation, shared-email behavior, mocked signature, webhook idempotency, owner-only billing, Starter limits, and read-only expiry.\n");
 } finally {
   server.kill("SIGTERM"); await new Promise(resolve => server.once("exit", resolve)); await new Promise(resolve => gateway.close(resolve));
 }
