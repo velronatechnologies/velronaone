@@ -50,9 +50,12 @@ const database = new pg.Client({ connectionString: process.env.DATABASE_URL });
 await database.connect();
 try {
   await database.query("UPDATE core.licenses SET expires_at=now() - interval '1 day' WHERE organization_id=$1", [owner.data.organizationId]);
-  assert.equal((await request('/finance/accounts', 'GET', undefined, token)).status, 401);
+  await database.query("UPDATE core.subscriptions SET status='trialing',trial_ends_at=now() - interval '1 day' WHERE organization_id=$1", [owner.data.organizationId]);
+  assert.equal((await request('/finance/accounts', 'GET', undefined, token)).status, 200);
+  assert.equal((await request('/parties', 'POST', {kind:'customer',name:'Expired trial write'}, token)).status, 403);
 } finally {
   await database.query("UPDATE core.licenses SET expires_at=now() + interval '30 days' WHERE organization_id=$1", [owner.data.organizationId]);
+  await database.query("UPDATE core.subscriptions SET status='trialing',trial_ends_at=now() + interval '14 days' WHERE organization_id=$1", [owner.data.organizationId]);
   await database.end();
 }
 console.log('Finance flow passed: registration, tenant isolation, license validation, invoice, partial and final payments');

@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { Client } from "pg";
+
+const databaseUrl = process.env.DATABASE_URL;
+const testPaymentId = `pay_test_${randomUUID()}`;
+const testSubscriptionId = `sub_test_${randomUUID()}`;
+let subscriptionRequestBody;
+if (!databaseUrl || !/127\.0\.0\.1|localhost/.test(databaseUrl)) throw new Error("Subscription tests require a disposable localhost DATABASE_URL.");
+const gateway = createServer(async (req, res) => {
+  const chunks = []; for await (const chunk of req) chunks.push(chunk);
+  res.setHeader("content-type", "application/json");
+  const path = req.url || "";
+  const parsedBody = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+  if (path === "/customers") res.end(JSON.stringify({ id: "cus_test_1" }));
+  else if (path === "/plans") res.end(JSON.stringify({ id: `plan_test_${randomUUID()}` }));
+  else if (path === "/subscriptions" && req.method === "POST") { subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: "https://rzp.test/sub_test_1" })); }
+  else if (path === `/subscriptions/${testSubscriptionId}/cancel`) res.end(JSON.stringify({ id: testSubscriptionId, status: "cancelled" }));
+  else if (path === `/subscriptions/${testSubscriptionId}` && req.method === "POST") res.end(JSON.stringify({ id: testSubscriptionId, status: "active" }));
+  else if (path === `/payments/${testPaymentId}`) res.end(JSON.stringify({ id: testPaymentId, status: "captured", subscription_id: testSubscriptionId, amount: 706584, currency: "INR" }));
+  else { res.statusCode = 404; res.end(JSON.stringify({ error: "not found" })); }
+});
+await new Promise(resolve => gateway.listen(0, "127.0.0.1", resolve));
+const gatewayPort = gateway.address().port;
+const portServer = createServer(); await new Promise(resolve => portServer.listen(0, "127.0.0.1", resolve)); const apiPort = portServer.address().port; await new Promise(resolve => portServer.close(resolve));
+const jwtSecret = randomBytes(48).toString("base64url");
+const keySecret = `test_${randomBytes(20).toString("hex")}`;
+const webhookSecret = `test_${randomBytes(20).toString("hex")}`;
+const server = spawn("node", ["-r", "ts-node/register/transpile-only", "src/main.ts"], { cwd: new URL("..", import.meta.url), stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, HOST: "127.0.0.1", PORT: String(apiPort), NODE_ENV: "test", RAZORPAY_KEY_ID: "rzp_test_local_only", RAZORPAY_KEY_SECRET: keySecret, RAZORPAY_WEBHOOK_SECRET: webhookSecret, RAZORPAY_API_BASE_URL: `http://127.0.0.1:${gatewayPort}`, BUSINESS_STATE_CODE: "33" } });
+const base = `http://127.0.0.1:${apiPort}`;
+async function request(path, method = "GET", body, token, headers = {}) {
+  const response = await fetch(base + path, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+  return { status: response.status, data: await response.json().catch(() => ({})) };
+}
+async function wait() { for (let i=0;i<80;i++) { try { if ((await fetch(`${base}/health`)).ok) return; } catch {} await new Promise(resolve=>setTimeout(resolve,250)); } throw new Error("Disposable subscription API did not start."); }
+try {
+  await wait();
+  const id = randomUUID();
+  const owner = await request("/auth/register", "POST", { organizationName: "Subscription TEST", email: `owner-${id}@example.test`, password: "subscription-test-password-123", gstNotRegistered: true, countryCode: "IN", addressLine1: "Test only", city: "Chennai", state: "Tamil Nadu", postalCode: "600001" });
+  assert.equal(owner.status, 201, JSON.stringify(owner.data));
+  const token = owner.data.token;
+  const other = await request("/auth/register", "POST", { organizationName: "Other Subscription TEST", email: `other-${id}@example.test`, password: "subscription-test-password-123", gstNotRegistered: true, countryCode: "IN", addressLine1: "Test only", city: "Ahmedabad", state: "Gujarat", postalCode: "380001" });
+  assert.equal(other.status, 201);
+  const otherQuote = await request("/billing/quote", "POST", { plan: "starter", cycle: "annual" }, other.data.token);
+  assert.equal(otherQuote.data.taxType, "inter_state"); assert.deepEqual([otherQuote.data.cgstPaise, otherQuote.data.sgstPaise, otherQuote.data.igstPaise], [0,0,107784]);
+  assert.equal((await request("/billing", "GET", undefined, token)).data.organization.name, "Subscription TEST");
+  const initial = await request("/billing/status", "GET", undefined, token);
+  assert.equal(initial.data.status, "trialing");
+  const db = new Client({ connectionString: databaseUrl }); await db.connect();
+  const trial = await db.query("SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1", [owner.data.organizationId]);
+  assert.ok(new Date(trial.rows[0].trial_ends_at).getTime() > Date.now() + 13 * 86400000);
+  const quote = await request("/billing/quote", "POST", { plan: "starter", cycle: "annual" }, token);
+  assert.equal(quote.status, 201); assert.deepEqual([quote.data.taxablePaise, quote.data.cgstPaise, quote.data.sgstPaise, quote.data.totalPaise], [598800, 53892, 53892, 706584]);
+  const monthlyQuote = await request("/billing/quote", "POST", { plan: "starter", cycle: "monthly" }, token);
+  assert.deepEqual([monthlyQuote.data.taxablePaise, monthlyQuote.data.cgstPaise, monthlyQuote.data.sgstPaise, monthlyQuote.data.totalPaise], [59880, 5389, 5389, 70658]);
+  assert.equal((await request("/branches", "POST", { name: "Starter extra branch", code: `S${id.slice(0,5)}`, type: "shop" }, token)).status, 403);
+  const founding = await request("/billing/founding", "POST", { enabled: true }, token); assert.equal(founding.status, 201);
+  const foundingQuote = await request("/billing/quote", "POST", { plan: "growth", cycle: "monthly" }, token);
+  assert.deepEqual([foundingQuote.data.taxablePaise, foundingQuote.data.cgstPaise, foundingQuote.data.sgstPaise, foundingQuote.data.totalPaise], [49900, 4491, 4491, 58882]);
+  await request("/billing/founding", "POST", { enabled: false }, token);
+  const checkout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
+  assert.equal(checkout.status, 201, JSON.stringify(checkout.data)); assert.equal(checkout.data.subscriptionId, testSubscriptionId);
+  assert.ok(subscriptionRequestBody?.start_at > Math.floor(Date.now()/1000) + 13*86400, "trial subscription must start after the no-card free trial");
+  const paySignature = createHmac("sha256", keySecret).update(`${testPaymentId}|${testSubscriptionId}`).digest("hex");
+  const paid = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: paySignature }, token);
+  assert.equal(paid.status, 201, JSON.stringify(paid.data)); assert.equal(paid.data.verified, true);
+  const change = await request("/billing/checkout", "POST", { plan: "growth", cycle: "annual" }, token);
+  assert.equal(change.status, 201); assert.equal(change.data.scheduled, true);
+  assert.equal((await request("/billing", "GET", undefined, token)).data.subscription.pending_plan, "growth");
+  const wrong = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
+  assert.equal(wrong.status, 401);
+  const posForbidden = await request("/pos/products", "GET", undefined, token);
+  assert.equal(posForbidden.status, 403);
+  const createInvites = await Promise.all([1,2].map(n => request("/workspace/invites", "POST", { email: `staff${n}-${id}@example.test`, role: "cashier" }, token)));
+  assert.ok(createInvites.every(item => item.status === 201), JSON.stringify(createInvites.map(item=>item.data)));
+  const overLimit = await request("/workspace/invites", "POST", { email: `staff3-${id}@example.test`, role: "cashier" }, token);
+  assert.equal(overLimit.status, 403);
+  const invite = createInvites[0].data.inviteLink.split("invite=")[1];
+  const staff = await request("/auth/accept-invite", "POST", { token: decodeURIComponent(invite), email: `staff1-${id}@example.test`, password: "staff-test-password-123" });
+  assert.equal(staff.status, 201);
+  assert.equal((await request("/billing", "GET", undefined, staff.data.token)).status, 403);
+  const rawEvent = Buffer.from(JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: testPaymentId, subscription_id: testSubscriptionId, amount: 706584, currency: "INR" } } } }));
+  const eventSignature = createHmac("sha256", webhookSecret).update(rawEvent).digest("hex");
+  const webhook1 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });
+  const webhook2 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });
+  assert.equal(webhook1.status, 201); assert.equal(webhook2.status, 201); assert.equal((await webhook2.json()).duplicate, true);
+  const tampered = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": "0".repeat(64) }, body: rawEvent }); assert.equal(tampered.status, 401);
+  const failedEvent = Buffer.from(JSON.stringify({ event: "payment.failed", payload: { payment: { entity: { id: `pay_failed_${randomUUID()}`, subscription_id: testSubscriptionId, amount: 706584, currency: "INR" } } } }));
+  const failedSignature = createHmac("sha256", webhookSecret).update(failedEvent).digest("hex");
+  const failedWebhook = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": failedSignature, "x-razorpay-event-id": `failed-${id}` }, body: failedEvent });
+  assert.equal(failedWebhook.status, 201); assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "past_due");
+  await db.query("UPDATE core.subscriptions SET status='past_due',grace_until=now()+interval '1 day' WHERE organization_id=$1", [owner.data.organizationId]);
+  assert.equal((await request("/parties", "POST", { kind: "customer", name: "Grace period write" }, token)).status, 201);
+  await db.query("UPDATE core.subscriptions SET grace_until=now()-interval '1 minute' WHERE organization_id=$1", [owner.data.organizationId]);
+  const readOnly = await request("/billing/status", "GET", undefined, token); assert.equal(readOnly.data.status, "read_only");
+  const writesBlocked = await request("/parties", "POST", { kind: "customer", name: "Blocked write" }, token); assert.equal(writesBlocked.status, 403);
+  assert.equal((await request("/billing", "GET", undefined, token)).status, 200);
+  await db.query("UPDATE core.subscriptions SET status='active',period_end=now()+interval '1 day',grace_until=NULL WHERE organization_id=$1", [owner.data.organizationId]);
+  const cancelled = await request("/billing/cancel", "POST", {}, token); assert.equal(cancelled.status, 201);
+  assert.equal((await request("/parties", "POST", { kind: "customer", name: "Allowed before period end" }, token)).status, 201);
+  await db.query("UPDATE core.subscriptions SET period_end=now()-interval '1 minute' WHERE organization_id=$1", [owner.data.organizationId]);
+  assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "read_only");
+  await db.query("UPDATE core.subscriptions SET status='active',period_end=now()-interval '1 minute' WHERE organization_id=$1", [owner.data.organizationId]);
+  assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "read_only");
+  await db.end();
+  process.stdout.write("Subscription flow passed: trial, GST paise, mocked checkout/signature, tamper rejection, webhook idempotency, owner-only billing, Starter POS/user limits, and read-only expiry.\n");
+} finally {
+  server.kill("SIGTERM"); await new Promise(resolve => server.once("exit", resolve)); await new Promise(resolve => gateway.close(resolve));
+}

@@ -21,6 +21,7 @@ import { PosController } from "./pos";
 import { MoneyController } from "./money";
 import { BranchesController } from "./branches";
 import { query } from "./db";
+import { RazorpayWebhookController, SubscriptionController } from "./subscriptions";
 import {
   PlatformOrganizationController,
   WhatsAppContactController,
@@ -63,6 +64,8 @@ class HealthController {
     PlatformOrganizationController,
     PlatformStatusController,
     DemoRequestsController,
+    SubscriptionController,
+    RazorpayWebhookController,
   ],
   providers: [AuthGuard],
 })
@@ -70,6 +73,7 @@ class AppModule {}
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bodyParser: false });
+  app.use("/billing/webhooks/razorpay", express.raw({ type: "application/json", limit: "2mb" }));
   app.use(express.json({ limit: "20mb" }));
   app.use(express.urlencoded({ extended: true, limit: "20mb" }));
   app.enableCors({ origin: process.env.APP_ORIGIN || false });

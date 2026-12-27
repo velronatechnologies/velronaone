@@ -109,12 +109,19 @@ export class AuthGuard implements CanActivate {
       is_active: boolean;
       session_version: number;
       email_verified_at: Date | null;
+      subscription_plan: string | null;
+      subscription_status: string | null;
+      subscription_trial_ends_at: Date | null;
+      subscription_period_end: Date | null;
+      subscription_grace_until: Date | null;
     }> (
       `
       SELECT m.role,m.can_view_cost,m.can_delete_invoices,m.is_active,l.status,l.expires_at,
-             u.email,u.session_version,u.email_verified_at FROM core.memberships m
+             u.email,u.session_version,u.email_verified_at,s.plan subscription_plan,s.status subscription_status,
+             s.trial_ends_at subscription_trial_ends_at,s.period_end subscription_period_end,s.grace_until subscription_grace_until FROM core.memberships m
       JOIN core.licenses l ON l.organization_id = m.organization_id
       JOIN core.users u ON u.id = m.user_id
+      LEFT JOIN core.subscriptions s ON s.organization_id=m.organization_id
       WHERE m.user_id = $1 AND m.organization_id = $2`,
       [claims.sub, claims.organizationId],
     );
@@ -132,11 +139,20 @@ export class AuthGuard implements CanActivate {
       !membership ||
       !membership.is_active ||
       Number(claims.sessionVersion ?? 0) !== membership.session_version ||
-      (!platformAdmin &&
-        (membership.status === "suspended" ||
-          membership.expires_at <= new Date()))
+      (!platformAdmin && membership.status === "suspended")
     ) {
       throw new UnauthorizedException("Membership or license is inactive");
+    }
+    const now = new Date();
+    let subscriptionStatus = membership.subscription_status || (membership.status === "active" ? "active" : "trialing");
+    const expiredTrial = subscriptionStatus === "trialing" && Boolean(membership.subscription_trial_ends_at && membership.subscription_trial_ends_at <= now);
+    const expiredGrace = subscriptionStatus === "past_due" && Boolean(membership.subscription_grace_until && membership.subscription_grace_until <= now);
+    const expiredCancellation = subscriptionStatus === "cancelled" && Boolean(membership.subscription_period_end && membership.subscription_period_end <= now);
+    const expiredPaidPeriod = subscriptionStatus === "active" && Boolean(membership.subscription_period_end && membership.subscription_period_end <= now);
+    const legacyTrialExpired = !membership.subscription_status && membership.status === "trial" && membership.expires_at <= now;
+    if (expiredTrial || expiredGrace || expiredCancellation || expiredPaidPeriod || legacyTrialExpired) {
+      subscriptionStatus = "read_only";
+      await query("UPDATE core.subscriptions SET status='read_only',updated_at=now() WHERE organization_id=$1 AND status<>'read_only'", [claims.organizationId]);
     }
     const requestedBranch = typeof req.headers["x-branch-id"] === "string" ? req.headers["x-branch-id"] : "";
     const branchResult = await query<{id:string;is_default:boolean;can_operate:boolean}>(
@@ -173,6 +189,26 @@ export class AuthGuard implements CanActivate {
       allBranches,
       emailVerified: Boolean(membership.email_verified_at),
     };
+    const subscriptionWritesAllowed = req.path.startsWith("/billing/");
+    if (subscriptionStatus === "read_only" && req.method !== "GET" && req.method !== "HEAD" && !subscriptionWritesAllowed) {
+      throw new ForbiddenException("This workspace is read-only because its trial or paid period has ended. Choose a plan or contact support to restore access.");
+    }
+    const plan = membership.subscription_plan || "starter";
+    const path = req.path.replace(/\/$/, "");
+    if (path.startsWith("/pos/") && plan === "starter") {
+      throw new ForbiddenException("POS is available on Growth and Multi-Branch plans. Upgrade to continue.");
+    }
+    if ((path === "/branches" && req.method !== "GET") || path === "/workspace/invites" || path === "/workspace/members") {
+      const isBranchCreation = path === "/branches" && req.method !== "GET";
+      const limit = plan === "starter" ? (isBranchCreation ? 1 : 3) : plan === "growth" ? (isBranchCreation ? 1 : 10) : Number.MAX_SAFE_INTEGER;
+      if (limit !== Number.MAX_SAFE_INTEGER) {
+        const countSql = isBranchCreation
+          ? "SELECT count(*)::int count FROM core.branches WHERE organization_id=$1 AND is_active"
+          : "SELECT (SELECT count(*) FROM core.memberships WHERE organization_id=$1 AND is_active) + (SELECT count(*) FROM core.workspace_invites WHERE organization_id=$1 AND accepted_at IS NULL AND expires_at>now()) count";
+        const current = await query<{ count: number }>(countSql, [claims.organizationId]);
+        if (Number(current.rows[0]?.count || 0) >= limit) throw new ForbiddenException(`Your ${plan === "starter" ? "Starter" : "Growth"} plan limit has been reached (${limit} ${isBranchCreation ? "branch" : "other users"}). Upgrade your plan to add more.`);
+      }
+    }
     // A selected branch is a server-side scope, not only a UI preference.
     // Guard document IDs centrally so routes cannot bypass branch isolation by
     // replacing an ID in the URL.
@@ -324,6 +360,10 @@ export class AuthController {
           "INSERT INTO core.licenses(organization_id,status,expires_at) VALUES($1,'trial',now() + interval '14 days')",
           [org.rows[0].id],
         );
+        await client.query(
+          "INSERT INTO core.subscriptions(organization_id,plan,status,billing_cycle,trial_ends_at) VALUES($1,'starter','trialing','annual',now() + interval '14 days') ON CONFLICT(organization_id) DO NOTHING",
+          [org.rows[0].id],
+        );
         return { userId: user.rows[0].id, organizationId: org.rows[0].id, sessionVersion: user.rows[0].session_version };
       });
       const origin = (process.env.PUBLIC_APP_URL || process.env.APP_ORIGIN || "https://velronaone.velrona.com").replace(/\/$/, "");
@@ -471,6 +511,9 @@ export class AuthController {
     const accepted=await transaction(async client=>{
       const invite=(await client.query<{id:string;organization_id:string;email:string|null;phone_e164:string|null;role:string}>("SELECT id,organization_id,email,phone_e164,role FROM core.workspace_invites WHERE token_hash=$1 AND accepted_at IS NULL AND expires_at>now() FOR UPDATE",[hashInvite(body.token!)])).rows[0];
       if(!invite)throw new UnauthorizedException("This invitation is invalid, expired, or already used.");
+      const subscription=(await client.query<{plan:string}>("SELECT plan FROM core.subscriptions WHERE organization_id=$1",[invite.organization_id])).rows[0];
+      const memberLimit=subscription?.plan==="starter"?3:subscription?.plan==="growth"?10:Number.MAX_SAFE_INTEGER;
+      if(memberLimit!==Number.MAX_SAFE_INTEGER){const count=await client.query<{count:number}>("SELECT (SELECT count(*) FROM core.memberships WHERE organization_id=$1 AND is_active)+(SELECT count(*) FROM core.workspace_invites WHERE organization_id=$1 AND accepted_at IS NULL AND expires_at>now() AND id<>$2) count",[invite.organization_id,invite.id]);if(Number(count.rows[0]?.count||0)>=memberLimit)throw new ForbiddenException(`This workspace has reached its ${subscription?.plan} user limit. An owner must upgrade the plan before accepting this invitation.`);}
       if(invite.email&&invite.email!==email)throw new UnauthorizedException("Sign in with the email address this invitation was sent to.");
       if(invite.phone_e164&&invite.phone_e164!==body.phoneE164)throw new UnauthorizedException("Use the phone number this invitation was sent to.");
       let user=(await client.query<{id:string;password_hash:string;session_version:number}>("SELECT id,password_hash,session_version FROM core.users WHERE email=$1 FOR UPDATE",[email])).rows[0];

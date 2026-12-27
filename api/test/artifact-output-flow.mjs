@@ -3,11 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { dirname, resolve } from 'node:path';
 
 // QA artifact test: round-trip workbook fixtures with the same SheetJS library
 // as the web client. Build data-backed PDF fixtures and parse their extracted
 // text. Browser print-button output still needs a visual/browser-level check.
-const require=createRequire(import.meta.url),XLSX=require('../../web/node_modules/xlsx');
+const require=createRequire(import.meta.url),webRoot=process.env.WEB_REPO_DIR||resolve(dirname(fileURLToPath(import.meta.url)),'../../../velronaone/web'),XLSX=require(resolve(webRoot,'node_modules/xlsx'));
 const base=process.env.API_URL||'http://127.0.0.1:32231',key=randomUUID().slice(0,8).toUpperCase();
 async function request(path,method='GET',body,token,branch){const r=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{ } ),...(branch?{'x-branch-id':branch}:{})},body:body?JSON.stringify(body):undefined});let data={};try{data=await r.json()}catch{}return{status:r.status,data};}
 function ok(r,status=200){assert.equal(r.status,status,JSON.stringify(r.data));return r.data;}

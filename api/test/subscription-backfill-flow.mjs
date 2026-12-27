@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { Client } from "pg";
+
+const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl || !/127\.0\.0\.1|localhost/.test(databaseUrl)) throw new Error("Backfill test requires a disposable localhost DATABASE_URL.");
+const db = new Client({ connectionString: databaseUrl });
+await db.connect();
+try {
+  const sqlDir = join(new URL("..", import.meta.url).pathname, "sql");
+  const migrations = readdirSync(sqlDir).filter(file => /^\d+_.*\.sql$/.test(file)).sort();
+  for (const file of migrations.filter(name => Number(name.slice(0,3)) <= 14)) await db.query(readFileSync(join(sqlDir,file),"utf8"));
+  const org = (await db.query("INSERT INTO core.organizations(name) VALUES('Pre-subscription TEST') RETURNING id")).rows[0].id;
+  const user = (await db.query("INSERT INTO core.users(email,password_hash) VALUES('subscription-backfill@example.test','test-only-hash') RETURNING id")).rows[0].id;
+  await db.query("INSERT INTO core.memberships(organization_id,user_id,role) VALUES($1,$2,'owner')",[org,user]);
+  const trialEnd = new Date(Date.now()+10*86400000);
+  await db.query("INSERT INTO core.licenses(organization_id,status,expires_at) VALUES($1,'trial',$2)",[org,trialEnd]);
+  const customer = (await db.query("INSERT INTO core.parties(organization_id,kind,name,opening_balance_minor) VALUES($1,'customer','Backfill customer',1200) RETURNING id",[org])).rows[0].id;
+  const supplier = (await db.query("INSERT INTO core.parties(organization_id,kind,name,opening_balance_minor) VALUES($1,'vendor','Backfill supplier',3400) RETURNING id",[org])).rows[0].id;
+  const product = (await db.query("INSERT INTO inventory.products(organization_id,sku,name,unit,sale_price_minor,cost_price_minor) VALUES($1,'BACKFILL-1','Backfill product','pcs',2500,1700) RETURNING id",[org])).rows[0].id;
+  await db.query("INSERT INTO inventory.stock_movements(organization_id,product_id,movement_type,quantity_delta,reason) VALUES($1,$2,'opening',41,'pre-branch fixture')",[org,product]);
+  const invoice = (await db.query("INSERT INTO finance.invoices(organization_id,customer_id,number,status,currency,issued_at,due_at,total_minor,paid_minor) VALUES($1,$2,'BF-INV-1','issued','INR',now(),current_date+30,11800,2000) RETURNING id",[org,customer])).rows[0].id;
+  await db.query("INSERT INTO finance.invoice_lines(organization_id,invoice_id,description,quantity,unit_price_minor) VALUES($1,$2,'Backfill product',4,2500)",[org,invoice]);
+  await db.query("INSERT INTO finance.payments(organization_id,invoice_id,amount_minor,reference,payment_mode) VALUES($1,$2,2000,'BF-PAY-1','upi')",[org,invoice]);
+  const purchase = (await db.query("INSERT INTO finance.purchases(organization_id,supplier_id,number,status,currency,purchase_date,subtotal_minor,discount_minor,taxable_minor,cgst_minor,sgst_minor,igst_minor,total_minor,supply_type) VALUES($1,$2,'BF-PUR-1','posted','INR',current_date,5000,0,5000,450,450,0,5900,'intra_state') RETURNING id",[org,supplier])).rows[0].id;
+  await db.query("INSERT INTO finance.purchase_lines(organization_id,purchase_id,product_id,description,quantity,unit_price_minor,taxable_minor,cgst_minor,sgst_minor,line_total_minor) VALUES($1,$2,$3,'Backfill product',2,2500,5000,450,450,5900)",[org,purchase,product]);
+  await db.query("INSERT INTO finance.supplier_payments(organization_id,supplier_id,amount_minor,payment_mode,reference) VALUES($1,$2,1000,'bank_transfer','BF-SUP-PAY-1')",[org,supplier]);
+  await db.query(readFileSync(join(sqlDir,"015_money_daybook.sql"),"utf8"));
+  const category = (await db.query("SELECT id FROM finance.expense_categories WHERE organization_id=$1 ORDER BY name LIMIT 1",[org])).rows[0].id;
+  const account = (await db.query("SELECT id FROM finance.money_accounts WHERE organization_id=$1 AND account_type='cash' AND is_default LIMIT 1",[org])).rows[0].id;
+  await db.query("INSERT INTO finance.expenses(organization_id,category_id,account_id,expense_date,amount_minor,paid_to,payment_mode,bill_reference) VALUES($1,$2,$3,current_date,500,'Backfill vendor','cash','BF-EXP-1')",[org,category,account]);
+  for (const file of migrations.filter(name => Number(name.slice(0,3)) >= 16 && Number(name.slice(0,3)) <= 18)) await db.query(readFileSync(join(sqlDir,file),"utf8"));
+  const before = await db.query(`SELECT (SELECT count(*) FROM inventory.stock_movements WHERE organization_id=$1) movements,(SELECT sum(quantity_delta) FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2) stock,(SELECT total_minor FROM finance.invoices WHERE id=$3) invoice_total,(SELECT paid_minor FROM finance.invoices WHERE id=$3) invoice_paid,(SELECT total_minor FROM finance.purchases WHERE id=$4) purchase_total,(SELECT amount_minor FROM finance.supplier_payments WHERE organization_id=$1 LIMIT 1) supplier_payment,(SELECT amount_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL LIMIT 1) expense`,[org,product,invoice,purchase]);
+  await db.query(readFileSync(join(sqlDir,"019_subscriptions.sql"),"utf8"));
+  const sub = (await db.query("SELECT plan,status,trial_ends_at FROM core.subscriptions WHERE organization_id=$1",[org])).rows[0];
+  const after = await db.query(`SELECT (SELECT count(*) FROM inventory.stock_movements WHERE organization_id=$1) movements,(SELECT sum(quantity_delta) FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=$2) stock,(SELECT total_minor FROM finance.invoices WHERE id=$3) invoice_total,(SELECT paid_minor FROM finance.invoices WHERE id=$3) invoice_paid,(SELECT total_minor FROM finance.purchases WHERE id=$4) purchase_total,(SELECT amount_minor FROM finance.supplier_payments WHERE organization_id=$1 LIMIT 1) supplier_payment,(SELECT amount_minor FROM finance.expenses WHERE organization_id=$1 AND deleted_at IS NULL LIMIT 1) expense,(SELECT count(*) FROM core.branches WHERE organization_id=$1 AND is_default) main_branch,(SELECT count(*) FROM finance.money_accounts WHERE organization_id=$1 AND is_default) default_account`,[org,product,invoice,purchase]);
+  assert.equal(sub.plan,"starter"); assert.equal(sub.status,"trialing"); assert.equal(new Date(sub.trial_ends_at).getTime(),trialEnd.getTime());
+  for (const key of ["movements","stock","invoice_total","invoice_paid","purchase_total","supplier_payment","expense"]) assert.equal(String(after.rows[0][key]),String(before.rows[0][key]),`${key} changed during subscription backfill`);
+  assert.equal(Number(after.rows[0].main_branch),1); assert.ok(Number(after.rows[0].default_account)>=1);
+  process.stdout.write("PASS pre-branch backfill: legacy trial end, 41 stock units, invoice/payment, purchase/supplier payment, and expense amounts preserved under Main Branch/default account.\n");
+} finally { await db.end(); }
