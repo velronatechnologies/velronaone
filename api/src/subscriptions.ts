@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Logger, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request } from "express";
 import { AuthGuard, AuthedRequest } from "./auth";
@@ -6,10 +6,11 @@ import { query, transaction } from "./db";
 
 type Plan = "starter" | "growth" | "multi_branch";
 type Cycle = "monthly" | "annual";
+const envValue = (name: string) => process.env[name]?.trim() || undefined;
 const PLAN_MONTHLY_PAISE: Record<Plan, number> = { starter: 49900, growth: 99900, multi_branch: 199900 };
 const isPlan = (value: unknown): value is Plan => value === "starter" || value === "growth" || value === "multi_branch";
 const isCycle = (value: unknown): value is Cycle => value === "monthly" || value === "annual";
-const configured = () => Boolean(process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET && process.env.RAZORPAY_WEBHOOK_SECRET);
+const configured = () => Boolean(envValue("RAZORPAY_KEY_ID") && envValue("RAZORPAY_KEY_SECRET") && envValue("RAZORPAY_WEBHOOK_SECRET"));
 const apiBase = () => (process.env.RAZORPAY_API_BASE_URL || "https://api.razorpay.com/v1").replace(/\/$/, "");
 const receipt = () => `V1-${Date.now()}-${randomBytes(3).toString("hex")}`;
 const cents = (amount: number) => Math.round(amount);
@@ -17,8 +18,8 @@ const stateCodes: Record<string, string> = { "jammu and kashmir":"01", "himachal
 const stateCode = (gstin?: string | null, state?: string | null) => gstin?.match(/^\d{2}/)?.[0] || (state && /^\d{2}$/.test(state.trim()) ? state.trim() : state ? stateCodes[state.trim().toLowerCase()] : undefined);
 
 async function razorpay(path: string, init: RequestInit = {}) {
-  const key = process.env.RAZORPAY_KEY_ID;
-  const secret = process.env.RAZORPAY_KEY_SECRET;
+  const key = envValue("RAZORPAY_KEY_ID");
+  const secret = envValue("RAZORPAY_KEY_SECRET");
   if (!key || !secret) throw new Error("Payments are not configured");
   const auth = Buffer.from(`${key}:${secret}`).toString("base64");
   const response = await fetch(`${apiBase()}${path}`, { ...init, headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json", ...(init.headers || {}) } });
@@ -37,6 +38,7 @@ function requireOwner(req: AuthedRequest) {
 @Controller("billing")
 @UseGuards(AuthGuard)
 export class SubscriptionController {
+  private readonly logger = new Logger(SubscriptionController.name);
   @Get("status")
   async status(@Req() req: AuthedRequest) {
     const result = await query(`SELECT plan,status,billing_cycle,trial_ends_at,period_start,period_end,grace_until,founding,cancel_at_period_end,razorpay_subscription_id,updated_at FROM core.subscriptions WHERE organization_id=$1`, [req.principal.organizationId]);
@@ -107,18 +109,25 @@ export class SubscriptionController {
       await client.query("UPDATE core.subscriptions SET razorpay_customer_id=$2,razorpay_subscription_id=$3,razorpay_plan_id=$4,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customer.id, subscription.id, plan.id]);
       await client.query("INSERT INTO core.subscription_payments(organization_id,plan,billing_cycle,status,taxable_paise,cgst_paise,sgst_paise,igst_paise,total_paise,razorpay_customer_id,razorpay_subscription_id,receipt_number) VALUES($1,$2,$3,'created',$4,$5,$6,$7,$8,$9,$10,$11)", [req.principal.organizationId, body.plan, body.cycle, quote.taxablePaise, quote.cgstPaise, quote.sgstPaise, quote.igstPaise, quote.totalPaise, customer.id, subscription.id, receiptNumber]);
     });
-    return { configured: true, keyId: process.env.RAZORPAY_KEY_ID, subscriptionId: subscription.id, customerId: customer.id, receipt: receiptNumber, quote };
+    return { configured: true, keyId: envValue("RAZORPAY_KEY_ID"), subscriptionId: subscription.id, customerId: customer.id, receipt: receiptNumber, quote };
   }
 
   @Post("verify")
   async verify(@Req() req: AuthedRequest, @Body() body: { razorpay_payment_id?: string; razorpay_subscription_id?: string; razorpay_signature?: string }) {
     requireOwner(req);
     const { razorpay_payment_id: paymentId, razorpay_subscription_id: subscriptionId, razorpay_signature: signature } = body;
-    if (!paymentId || !subscriptionId || !signature || !process.env.RAZORPAY_KEY_SECRET) throw new UnauthorizedException("Payment signature is incomplete or payments are not configured.");
-    const expected = createHmac("sha256", process.env.RAZORPAY_KEY_SECRET).update(`${paymentId}|${subscriptionId}`).digest();
+    const keySecret = envValue("RAZORPAY_KEY_SECRET");
+    if (!paymentId || !subscriptionId || !signature || !keySecret) {
+      this.logger.warn(`Razorpay subscription verification rejected: ${!keySecret ? "key_secret_missing" : "required_fields_missing"}`);
+      throw new UnauthorizedException("Payment signature is incomplete or payments are not configured.");
+    }
+    const expected = createHmac("sha256", keySecret).update(`${paymentId}|${subscriptionId}`).digest();
     let provided: Buffer;
     try { provided = Buffer.from(signature, "hex"); } catch { throw new UnauthorizedException("Payment signature is invalid."); }
-    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) throw new UnauthorizedException("Payment signature is invalid.");
+    if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+      this.logger.warn("Razorpay subscription verification rejected: signature_mismatch");
+      throw new UnauthorizedException("Payment signature is invalid.");
+    }
     const payment = await razorpay(`/payments/${encodeURIComponent(paymentId)}`);
     if (!["captured", "authorized"].includes(payment.status) || payment.subscription_id !== subscriptionId) throw new UnauthorizedException("Razorpay has not confirmed this subscription authorization.");
     const result = await transaction(async client => {
@@ -177,7 +186,7 @@ export class SubscriptionController {
 export class RazorpayWebhookController {
   @Post("razorpay")
   async receive(@Req() req: Request, @Headers("x-razorpay-signature") signature?: string, @Headers("x-razorpay-event-id") eventId?: string) {
-    const secret = process.env.RAZORPAY_WEBHOOK_SECRET;
+    const secret = envValue("RAZORPAY_WEBHOOK_SECRET");
     if (!secret) throw new UnauthorizedException("Webhook verification is not configured.");
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
     const expected = createHmac("sha256", secret).update(raw).digest();
