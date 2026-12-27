@@ -542,7 +542,7 @@ function ProductLanding({
             </a>
             <button className="product-text-link product-demo-open" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">↗</span></button>
           </div>
-          <p className="product-trial-note">Start with a 30-day trial. No card required.</p>
+          <p className="product-trial-note">Start with a 14-day trial. No card required.</p>
         </div>
 
         <div className="product-preview-wrap" aria-label="Illustrative Velrona One billing, inventory and purchasing dashboard">
@@ -721,14 +721,14 @@ function ProductLanding({
         <div className="product-section-heading">
           <p className="product-eyebrow">PILOT ACCESS</p>
           <h2>Choose a starting point for your business.</h2>
-          <p>Pricing is being finalised. Contact us for pilot access and a walkthrough of the workflows your team needs.</p>
+          <p>Starter, Growth, and Multi-Branch plans are billed annually plus GST. Monthly billing is available at 20% above the listed rate.</p>
         </div>
         <div className="pilot-pricing-grid">
           {([
             ["Starter",process.env.NEXT_PUBLIC_PRICE_STARTER || "₹499/month","Billing, stock and customer records"],
-            ["Business",process.env.NEXT_PUBLIC_PRICE_BUSINESS || "₹999/month","Purchases, collections and daily reports"],
-            ["Multi-branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH || "₹1,999/month","Branch-wise operations and stock movement"],
-          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{displayPilotPrice(price)}</strong><button className="product-button product-button-dark" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">→</span></button></article>)}
+            ["Growth",process.env.NEXT_PUBLIC_PRICE_BUSINESS || "₹999/month","Purchases, collections and daily reports"],
+            ["Multi-Branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH || "₹1,999/month","Branch-wise operations and stock movement"],
+          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{displayPilotPrice(price)}</strong><small className="pilot-price-note">per month · billed annually + GST</small><button className="product-button product-button-dark" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">→</span></button></article>)}
         </div>
         {demoOpen && <section className="pilot-demo-form-wrap" id="pilot-demo-contact" aria-labelledby="pilot-demo-title"><div><p className="product-eyebrow">BOOK A DEMO</p><h3 id="pilot-demo-title">Choose how to reach us.</h3><p>Speak with the Velrona One team or send a demo request.</p><div className="pilot-demo-contact-actions">{demoHref && <a className="product-button product-button-dark" href={demoHref} target="_blank" rel="noreferrer">WhatsApp us <span aria-hidden="true">↗</span></a>}<a className="product-button product-button-light" href="tel:+914224802421">Call 0422-4802421</a></div></div><form className="pilot-demo-form" onSubmit={submitDemoRequest}><label>Your name<input name="name" required maxLength={120} autoComplete="name" /></label><label>Work email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label><label>Company<input name="company" required maxLength={160} autoComplete="organization" /></label><label>Phone <span>(optional)</span><input name="phone" type="tel" maxLength={40} autoComplete="tel" /></label><label className="pilot-demo-message">What would you like to see? <span>(optional)</span><textarea name="message" maxLength={1000} rows={3}/></label><div className="pilot-demo-actions"><button className="product-button product-button-dark" disabled={demoBusy}>{demoBusy ? "Sending…" : "Send request"} <span aria-hidden="true">→</span></button><button className="product-signin" type="button" onClick={() => setDemoOpen(false)}>Close</button></div>{demoMessage && <p className="pilot-demo-feedback" role="status">{demoMessage}</p>}</form></section>}
       </section>
@@ -743,7 +743,7 @@ function ProductLanding({
         <a className="product-brand" href="https://www.velrona.com/">
           <img className="product-logo-image" src="/velrona-one-logo.png" alt="Velrona One ERP & Enterprise Software" />
         </a>
-        <div><a href="https://www.velrona.com/privacy-policy">Privacy</a><a href="https://www.velrona.com/terms-conditions">Terms</a><a href="/contact">Contact</a>{demoHref && <a href={demoHref} target="_blank" rel="noreferrer">WhatsApp support</a>}<a href="tel:+914224802421">Call 0422-4802421</a></div>
+        <div><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund-policy">Refund policy</a><a href="/contact">Contact</a>{demoHref && <a href={demoHref} target="_blank" rel="noreferrer">WhatsApp support</a>}<a href="tel:+914224802421">Call 0422-4802421</a></div>
         <small>© {new Date().getFullYear()} Velrona Technologies Private Limited</small>
       </footer>
     </main>
@@ -2110,7 +2110,7 @@ export default function Home() {
             {authMode === "register" ? "Set up your billing workspace" : authMode === "forgot" ? "Reset your password" : authMode === "reset" ? "Choose a new password" : "Welcome back"}
           </h2>
           <p className="muted">
-            {authMode === "register" ? "Start your 30 day trial. Add your registered business details for invoices." : authMode === "forgot" ? "If an account matches your email, we’ll send a secure reset link." : authMode === "reset" ? "Set a password with at least 12 characters. Existing sessions will be signed out." : "Sign in to continue managing your business."}
+            {authMode === "register" ? "Start your 14-day trial. Add your registered business details for invoices." : authMode === "forgot" ? "If an account matches your email, we’ll send a secure reset link." : authMode === "reset" ? "Set a password with at least 12 characters. Existing sessions will be signed out." : "Sign in to continue managing your business."}
           </p>
           <form onSubmit={authenticate}>
             {authMode === "register" && (
@@ -2280,6 +2280,7 @@ export default function Home() {
               {authMode === "register" ? "Sign in" : "Create one"}
             </button>
           </p>}
+          {authMode === "register" && <nav className="auth-legal-links" aria-label="Signup terms and policies"><a href="/terms">Terms of Service</a><a href="/privacy">Privacy Policy</a><a href="/refund-policy">Refund &amp; Cancellation</a><a href="/contact">Contact</a></nav>}
           {(authMode === "forgot" || authMode === "reset") && <button className="auth-forgot-link" type="button" onClick={() => {setAuthMode("login");setAuthResetToken("");setMessage("");history.replaceState({},"",window.location.pathname);}}>Back to sign in</button>}
         </section>
       </main>

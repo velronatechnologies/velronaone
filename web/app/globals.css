@@ -5192,6 +5192,43 @@ tbody tr:hover {
 .contact-footer > span:first-child {
   color: #475366;
 }
+.legal-content {
+  margin: 0 auto;
+  max-width: 900px;
+  padding: 72px 28px 92px;
+  width: 100%;
+}
+.legal-content h1 {
+  color: #172033;
+  font-size: clamp(38px, 6vw, 58px);
+  font-weight: 450;
+  letter-spacing: -0.04em;
+  line-height: 1.12;
+  margin: 0 0 12px;
+}
+.legal-updated { color: #758197; font-size: 13px; margin: 0 0 36px; }
+.legal-copy { color: #344054; font-size: 16px; line-height: 1.75; overflow-wrap: anywhere; }
+.legal-copy p { margin: 0 0 18px; }
+.legal-copy h2 { color: #172033; font-size: 21px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.4; margin: 32px 0 10px; }
+.legal-copy ul { margin: 0 0 20px; padding-left: 24px; }
+.legal-copy li { margin: 8px 0; padding-left: 3px; }
+.legal-copy a,.contact-business-details a { color: #1f5db1; text-underline-offset: 3px; }
+.legal-footer { gap: 20px; flex-wrap: wrap; }
+.legal-footer nav { align-items: center; display: flex; flex-wrap: wrap; gap: 18px; }
+.legal-footer nav a { color: #58677f; text-decoration: none; }
+.legal-footer nav a:hover { color: #1f5db1; text-decoration: underline; }
+.contact-options-three { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.contact-business-details { background:#fff; border:1px solid #e4e9f1; border-radius:14px; box-shadow:0 10px 30px #1720330a; margin-top:28px; padding:24px; }
+.contact-business-details h2 { color:#172033; font-size:19px; margin:0 0 14px; }
+.contact-business-details dl { display:grid; gap:0; margin:0; }
+.contact-business-details dl>div { border-top:1px solid #edf0f4; display:grid; gap:12px; grid-template-columns:minmax(140px,.65fr) minmax(0,1.35fr); padding:12px 0; }
+.contact-business-details dt { color:#758197; font-size:13px; }
+.contact-business-details dd { color:#344054; font-size:14px; margin:0; overflow-wrap:anywhere; }
+.contact-response-note { color:#758197; font-size:13px; margin:16px 0 0; }
+.auth-legal-links { align-items:center; display:flex; flex-wrap:wrap; gap:8px 16px; justify-content:center; margin:20px 0 0; }
+.auth-legal-links a { color:#245ca8; font-size:12px; text-underline-offset:3px; }
+.pilot-pricing-note { color:#657184; font-size:13px; margin:18px auto 0; max-width:1120px; text-align:center; }
+.pilot-pricing-card .pilot-price-note { color:#758197; font-size:12px; margin:-5px 0 4px; }
 .inventory-stats {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -5438,6 +5475,14 @@ tbody tr:hover {
     grid-template-columns: 1fr;
     margin-top: 34px;
   }
+  .contact-options-three { grid-template-columns: 1fr; }
+  .contact-business-details { padding: 18px; }
+  .contact-business-details dl > div { gap: 4px; grid-template-columns: 1fr; }
+  .legal-content { padding: 58px 20px 72px; }
+  .legal-copy { font-size: 15px; }
+  .legal-copy h2 { font-size: 19px; margin-top: 26px; }
+  .legal-footer { align-items: flex-start; flex-direction: column; gap: 12px; }
+  .legal-footer nav { gap: 10px 16px; }
   .contact-footer {
     align-items: flex-start;
     flex-direction: column;
