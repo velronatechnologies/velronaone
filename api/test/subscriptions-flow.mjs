@@ -10,6 +10,7 @@ const testSubscriptionId = `sub_test_${randomUUID()}`;
 let subscriptionRequestBody;
 const createdPlanBodies = [];
 const scheduledPlanBodies = [];
+let failGatewayPath = null;
 const vectorSignature = createHmac("sha256", "secret").update("pay_29QQoUBi1t5a6Y|sub_8t8xXXL3fGt6Ag").digest("hex");
 assert.equal(vectorSignature, "81e566ca93540c3d614fe4cac1f51bd64e1c9e6fd287eeddb7da3a71f7a05a66");
 if (!databaseUrl || !/127\.0\.0\.1|localhost/.test(databaseUrl)) throw new Error("Subscription tests require a disposable localhost DATABASE_URL.");
@@ -18,7 +19,8 @@ const gateway = createServer(async (req, res) => {
   res.setHeader("content-type", "application/json");
   const path = req.url || "";
   const parsedBody = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-  if (path === "/customers") res.end(JSON.stringify({ id: "cus_test_1" }));
+  if (path === failGatewayPath) { failGatewayPath = null; res.statusCode = 500; res.end(JSON.stringify({ error: "mock provider failure" })); }
+  else if (path === "/customers") res.end(JSON.stringify({ id: "cus_test_1" }));
   else if (path === "/plans") { createdPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: `plan_test_${randomUUID()}` })); }
   else if (path.startsWith("/subscriptions/") && !path.endsWith("/cancel") && req.method === "POST") { scheduledPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: testSubscriptionId, status: "active" })); }
   else if (path === "/subscriptions" && req.method === "POST") { subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: "https://rzp.test/sub_test_1" })); }
@@ -74,13 +76,16 @@ try {
   const foundingQuote = await request("/billing/quote", "POST", { plan: "growth", cycle: "monthly" }, token);
   assert.deepEqual([foundingQuote.data.taxablePaise, foundingQuote.data.cgstPaise, foundingQuote.data.sgstPaise, foundingQuote.data.totalPaise], [49900, 4491, 4491, 58882]);
   await request("/billing/founding", "POST", { enabled: false }, token);
+  failGatewayPath = "/customers";
+  const createFailure = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
+  assert.equal(createFailure.status, 502); assert.match(createFailure.data.message, /could not start checkout/i);
   const checkout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(checkout.status, 201, JSON.stringify(checkout.data)); assert.equal(checkout.data.subscriptionId, testSubscriptionId);
   assert.equal(createdPlanBodies.at(-1)?.period, "yearly", "annual checkout creates a yearly Razorpay plan");
   assert.ok(subscriptionRequestBody?.start_at > Math.floor(Date.now()/1000) + 13*86400, "trial subscription must start after the no-card free trial");
   const paySignature = createHmac("sha256", keySecret).update(`${testPaymentId}|${testSubscriptionId}`).digest("hex");
   const wrong = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
-  assert.equal(wrong.status, 401);
+  assert.equal(wrong.status, 401); assert.match(wrong.data.message, /signature is invalid/i);
   const rawEvent = Buffer.from(JSON.stringify({ event: "payment.captured", payload: { payment: { entity: { id: testPaymentId, subscription_id: testSubscriptionId, amount: 706584, currency: "INR" } } } }));
   const eventSignature = createHmac("sha256", webhookSecret).update(rawEvent).digest("hex");
   const webhook1 = await fetch(`${base}/billing/webhooks/razorpay`, { method: "POST", headers: { "content-type": "application/json", "x-razorpay-signature": eventSignature, "x-razorpay-event-id": `event-${id}` }, body: rawEvent });

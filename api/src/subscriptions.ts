@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Logger, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadGatewayException, BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Logger, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request } from "express";
 import { AuthGuard, AuthedRequest } from "./auth";
@@ -17,6 +17,10 @@ const cents = (amount: number) => Math.round(amount);
 const stateCodes: Record<string, string> = { "jammu and kashmir":"01", "himachal pradesh":"02", punjab:"03", chandigarh:"04", uttarakhand:"05", haryana:"06", delhi:"07", rajasthan:"08", "uttar pradesh":"09", bihar:"10", sikkim:"11", "arunachal pradesh":"12", nagaland:"13", manipur:"14", mizoram:"15", tripura:"16", meghalaya:"17", assam:"18", "west bengal":"19", jharkhand:"20", odisha:"21", chhattisgarh:"22", "madhya pradesh":"23", gujarat:"24", "daman and diu":"25", "dadra and nagar haveli":"26", maharashtra:"27", "andhra pradesh":"28", karnataka:"29", goa:"30", lakshadweep:"31", kerala:"32", "tamil nadu":"33", puducherry:"34", "andaman and nicobar islands":"35", telangana:"36", "andhra pradesh (new)":"37", ladakh:"38" };
 const stateCode = (gstin?: string | null, state?: string | null) => gstin?.match(/^\d{2}/)?.[0] || (state && /^\d{2}$/.test(state.trim()) ? state.trim() : state ? stateCodes[state.trim().toLowerCase()] : undefined);
 
+class RazorpayApiError extends Error {
+  constructor(readonly statusCode: number) { super("Razorpay API request failed"); }
+}
+
 async function razorpay(path: string, init: RequestInit = {}) {
   const key = envValue("RAZORPAY_KEY_ID");
   const secret = envValue("RAZORPAY_KEY_SECRET");
@@ -24,7 +28,7 @@ async function razorpay(path: string, init: RequestInit = {}) {
   const auth = Buffer.from(`${key}:${secret}`).toString("base64");
   const response = await fetch(`${apiBase()}${path}`, { ...init, headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json", ...(init.headers || {}) } });
   const payload = await response.json().catch(() => ({})) as Record<string, any>;
-  if (!response.ok) throw new BadRequestException("Razorpay could not create or verify this payment. Please try again.");
+  if (!response.ok) throw new RazorpayApiError(response.status);
   return payload;
 }
 
@@ -84,26 +88,48 @@ export class SubscriptionController {
   @Post("checkout")
   async checkout(@Req() req: AuthedRequest, @Body() body: { plan?: string; cycle?: string }) {
     requireOwner(req);
-    if (!configured()) return { configured: false, message: "Payments are not configured yet. Please contact your workspace owner." };
     if (!isPlan(body.plan) || !isCycle(body.cycle)) throw new BadRequestException("Choose a valid plan and billing cycle.");
     const quote = await this.quote(req, body);
+    this.logger.log(JSON.stringify({ event: "razorpay_checkout_attempt", plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise }));
+    if (!configured()) {
+      this.logger.warn(JSON.stringify({ event: "razorpay_checkout_create_failed", reason: "payments_not_configured", plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise }));
+      return { configured: false, message: "Payments are not configured yet. Please contact your workspace owner." };
+    }
     if (!quote.taxStateConfigured) throw new BadRequestException("Configure BUSINESS_GSTIN or BUSINESS_STATE_CODE in the API environment and complete the workspace state before starting a GST checkout.");
     const current = (await query<{ plan: string; billing_cycle: string; status: string; period_end: Date | null; trial_ends_at: Date | null; razorpay_subscription_id: string | null }>("SELECT plan,billing_cycle,status,period_end,trial_ends_at,razorpay_subscription_id FROM core.subscriptions WHERE organization_id=$1", [req.principal.organizationId])).rows[0];
     if (current?.razorpay_subscription_id && ["active", "past_due"].includes(current.status) && current.plan === body.plan && current.billing_cycle === body.cycle) return { configured: true, alreadyActive: true, message: "This plan and billing cycle are already active." };
     if (current?.razorpay_subscription_id && ["active", "past_due"].includes(current.status) && (current.plan !== body.plan || current.billing_cycle !== body.cycle)) {
-      const scheduledPlan = await razorpay("/plans", { method: "POST", body: JSON.stringify({ period: body.cycle === "annual" ? "yearly" : "monthly", interval: 1, item: { name: `Velrona One ${body.plan} ${body.cycle}`, amount: quote.totalPaise, currency: "INR", description: "Velrona One workspace subscription including GST" } }) });
-      await razorpay(`/subscriptions/${encodeURIComponent(current.razorpay_subscription_id)}`, { method: "POST", body: JSON.stringify({ plan_id: scheduledPlan.id, schedule_change_at: "cycle_end" }) });
+      const period = body.cycle === "annual" ? "yearly" : "monthly";
+      try {
+        const scheduledPlan = await razorpay("/plans", { method: "POST", body: JSON.stringify({ period, interval: 1, item: { name: `Velrona One ${body.plan} ${body.cycle}`, amount: quote.totalPaise, currency: "INR", description: "Velrona One workspace subscription including GST" } }) });
+        this.logger.log(JSON.stringify({ event: "razorpay_plan_created", plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise, razorpayPeriod: period, change: "scheduled" }));
+        await razorpay(`/subscriptions/${encodeURIComponent(current.razorpay_subscription_id)}`, { method: "POST", body: JSON.stringify({ plan_id: scheduledPlan.id, schedule_change_at: "cycle_end" }) });
+      } catch (error) {
+        const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
+        this.logger.error(JSON.stringify({ event: "razorpay_checkout_create_failed", reason, plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise, razorpayPeriod: period, change: "scheduled" }));
+        throw new BadGatewayException("Razorpay could not schedule this plan change. No new payment was verified. Please retry or contact support.");
+      }
       await query("UPDATE core.subscriptions SET pending_plan=$2,pending_billing_cycle=$3,pending_effective_at=period_end,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, body.plan, body.cycle]);
       await audit(req.principal.organizationId, req.principal.userId, "subscription_plan_change_scheduled", { plan: body.plan, cycle: body.cycle });
       return { configured: true, scheduled: true, effectiveAt: current.period_end, message: "Plan change is scheduled for the next billing cycle." };
     }
     const org = (await query<{ name: string; trade_name: string | null; billing_email: string | null; phone_e164: string | null }>("SELECT name,trade_name,billing_email,phone_e164 FROM core.organizations WHERE id=$1", [req.principal.organizationId])).rows[0];
     const user = (await query<{ email: string }>("SELECT email FROM core.users WHERE id=$1", [req.principal.userId])).rows[0];
-    const customer = await razorpay("/customers", { method: "POST", body: JSON.stringify({ name: org.trade_name || org.name, email: org.billing_email || user.email, ...(org.phone_e164 ? { contact: org.phone_e164.replace(/^\+/, "") } : {}), fail_existing: 0 }) });
+    let customer: any;
+    let plan: any;
+    let subscription: any;
     const period = body.cycle === "annual" ? "yearly" : "monthly";
-    const plan = await razorpay("/plans", { method: "POST", body: JSON.stringify({ period, interval: 1, item: { name: `Velrona One ${body.plan} ${body.cycle}`, amount: quote.totalPaise, currency: "INR", description: "Velrona One workspace subscription including GST" } }) });
-    const startsAfterTrial = current?.status === "trialing" && current.trial_ends_at && current.trial_ends_at > new Date();
-    const subscription = await razorpay("/subscriptions", { method: "POST", body: JSON.stringify({ plan_id: plan.id, customer_notify: 1, total_count: body.cycle === "annual" ? 10 : 120, ...(startsAfterTrial ? { start_at: Math.floor(current.trial_ends_at!.getTime() / 1000) } : {}), notes: { organization_id: req.principal.organizationId, plan: body.plan, billing_cycle: body.cycle } }) });
+    try {
+      customer = await razorpay("/customers", { method: "POST", body: JSON.stringify({ name: org.trade_name || org.name, email: org.billing_email || user.email, ...(org.phone_e164 ? { contact: org.phone_e164.replace(/^\+/, "") } : {}), fail_existing: 0 }) });
+      plan = await razorpay("/plans", { method: "POST", body: JSON.stringify({ period, interval: 1, item: { name: `Velrona One ${body.plan} ${body.cycle}`, amount: quote.totalPaise, currency: "INR", description: "Velrona One workspace subscription including GST" } }) });
+      this.logger.log(JSON.stringify({ event: "razorpay_plan_created", plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise, razorpayPeriod: period }));
+      const startsAfterTrial = current?.status === "trialing" && current.trial_ends_at && current.trial_ends_at > new Date();
+      subscription = await razorpay("/subscriptions", { method: "POST", body: JSON.stringify({ plan_id: plan.id, customer_notify: 1, total_count: body.cycle === "annual" ? 10 : 120, ...(startsAfterTrial ? { start_at: Math.floor(current.trial_ends_at!.getTime() / 1000) } : {}), notes: { organization_id: req.principal.organizationId, plan: body.plan, billing_cycle: body.cycle } }) });
+    } catch (error) {
+      const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
+      this.logger.error(JSON.stringify({ event: "razorpay_checkout_create_failed", reason, plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise, razorpayPeriod: period }));
+      throw new BadGatewayException("Razorpay could not start checkout. No payment was verified or activated. Please retry or contact support.");
+    }
     const receiptNumber = receipt();
     await transaction(async client => {
       await client.query("UPDATE core.subscriptions SET razorpay_customer_id=$2,razorpay_subscription_id=$3,razorpay_plan_id=$4,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customer.id, subscription.id, plan.id]);
@@ -128,15 +154,33 @@ export class SubscriptionController {
       this.logger.warn("Razorpay subscription verification rejected: signature_mismatch");
       throw new UnauthorizedException("Payment signature is invalid.");
     }
-    const payment = await razorpay(`/payments/${encodeURIComponent(paymentId)}`);
-    if (!["captured", "authorized"].includes(payment.status) || payment.subscription_id !== subscriptionId) throw new UnauthorizedException("Razorpay has not confirmed this subscription authorization.");
+    let payment: any;
+    try { payment = await razorpay(`/payments/${encodeURIComponent(paymentId)}`); }
+    catch (error) {
+      const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
+      this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason }));
+      throw new BadGatewayException("Razorpay payment confirmation failed. Your subscription was not activated by this callback. If Razorpay shows success, wait for webhook processing or contact support.");
+    }
+    if (!["captured", "authorized"].includes(payment.status) || payment.subscription_id !== subscriptionId) {
+      this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "payment_status_or_subscription_mismatch" }));
+      throw new UnauthorizedException("Razorpay has not confirmed this subscription authorization.");
+    }
     const result = await transaction(async client => {
       const sub = await client.query("SELECT * FROM core.subscriptions WHERE organization_id=$1 AND razorpay_subscription_id=$2 FOR UPDATE", [req.principal.organizationId, subscriptionId]);
-      if (!sub.rowCount) throw new UnauthorizedException("Subscription does not belong to this workspace.");
+      if (!sub.rowCount) {
+        this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "subscription_workspace_mismatch" }));
+        throw new UnauthorizedException("Subscription does not belong to this workspace.");
+      }
       const pending = await client.query("SELECT * FROM core.subscription_payments WHERE organization_id=$1 AND razorpay_subscription_id=$2 ORDER BY created_at DESC LIMIT 1 FOR UPDATE", [req.principal.organizationId, subscriptionId]);
       const record = pending.rows[0];
-      if (!record) throw new UnauthorizedException("Payment record was not found.");
-      if (payment.status === "captured" && (Number(payment.amount) !== Number(record.total_paise) || payment.currency !== "INR")) throw new UnauthorizedException("Razorpay payment amount or currency does not match this workspace checkout.");
+      if (!record) {
+        this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "checkout_payment_record_missing" }));
+        throw new UnauthorizedException("Payment record was not found.");
+      }
+      if (payment.status === "captured" && (Number(payment.amount) !== Number(record.total_paise) || payment.currency !== "INR")) {
+        this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "amount_or_currency_mismatch" }));
+        throw new UnauthorizedException("Razorpay payment amount or currency does not match this workspace checkout.");
+      }
       if (payment.status === "authorized") {
         await client.query("UPDATE core.subscription_payments SET status='authorized',razorpay_payment_id=$2 WHERE id=$1", [record.id, paymentId]);
         return record.receipt_number as string;
@@ -146,6 +190,7 @@ export class SubscriptionController {
       await client.query("UPDATE core.licenses SET status='active',expires_at=now()+CASE WHEN $2='annual' THEN interval '1 year' ELSE interval '1 month' END WHERE organization_id=$1", [req.principal.organizationId, record.billing_cycle]);
       return record.receipt_number as string;
     });
+    this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_result", result: payment.status === "authorized" ? "authorized_pending_capture" : "verified_and_activated" }));
     return { verified: true, receipt: result };
   }
 

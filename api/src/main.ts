@@ -34,7 +34,7 @@ class HealthController {
   @Get("health")
   async health() {
     await query("SELECT 1");
-    return { status: "ok", service: "velrona-one-api" };
+    return { status: "ok", service: "velrona-one-api", commit: process.env.RENDER_GIT_COMMIT || null };
   }
 }
 
