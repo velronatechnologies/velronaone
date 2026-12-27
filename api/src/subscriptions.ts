@@ -1,4 +1,4 @@
-import { BadGatewayException, BadRequestException, Body, Controller, ForbiddenException, Get, Headers, Logger, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
+import { BadGatewayException, BadRequestException, Body, Controller, ForbiddenException, Get, Headers, HttpCode, Logger, Post, Req, UnauthorizedException, UseGuards } from "@nestjs/common";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Request } from "express";
 import { AuthGuard, AuthedRequest } from "./auth";
@@ -200,7 +200,7 @@ export class SubscriptionController {
   }
 
   @Post("verify")
-  async verify(@Req() req: AuthedRequest, @Body() body: { razorpay_payment_id?: string; razorpay_subscription_id?: string; razorpay_signature?: string }) {
+  async verify(@Req() req: AuthedRequest, @Body() body: { razorpay_payment_id?: string; razorpay_subscription_id?: string; razorpay_signature?: string; razorpay_key_id?: string }) {
     requireOwner(req);
     const { razorpay_payment_id: paymentId, razorpay_subscription_id: subscriptionId, razorpay_signature: signature } = body;
     const keySecret = envValue("RAZORPAY_KEY_SECRET");
@@ -210,8 +210,8 @@ export class SubscriptionController {
     }
     // Razorpay's current Subscriptions integration guide says to use the subscription_id
     // stored by our server, not the razorpay_subscription_id echoed by Checkout.
-    const local = (await query<{ current_subscription_id: string | null; stored_subscription_id: string; razorpay_plan_id: string | null; trial_ends_at: Date | null; payment_id: string; plan: Plan; billing_cycle: Cycle; total_paise: string; receipt_number: string }>(
-      `SELECT s.razorpay_subscription_id AS current_subscription_id,s.razorpay_plan_id,s.trial_ends_at,p.razorpay_subscription_id AS stored_subscription_id,p.id AS payment_id,p.plan,p.billing_cycle,p.total_paise,p.receipt_number
+    const local = (await query<{ current_subscription_id: string | null; stored_subscription_id: string; razorpay_plan_id: string | null; razorpay_customer_id: string | null; trial_ends_at: Date | null; payment_id: string; plan: Plan; billing_cycle: Cycle; total_paise: string; receipt_number: string }>(
+      `SELECT s.razorpay_subscription_id AS current_subscription_id,s.razorpay_plan_id,s.razorpay_customer_id,s.trial_ends_at,p.razorpay_subscription_id AS stored_subscription_id,p.id AS payment_id,p.plan,p.billing_cycle,p.total_paise,p.receipt_number
        FROM core.subscriptions s JOIN core.subscription_payments p ON p.organization_id=s.organization_id
        WHERE s.organization_id=$1 AND p.razorpay_subscription_id=$2
        ORDER BY p.created_at DESC LIMIT 1`, [req.principal.organizationId, subscriptionId],
@@ -227,7 +227,9 @@ export class SubscriptionController {
     try { provided = Buffer.from(signature, "hex"); } catch { throw new UnauthorizedException("Payment signature is invalid."); }
     const signatureValid = provided.length === expected.length && timingSafeEqual(provided, expected);
     const keyId = envValue("RAZORPAY_KEY_ID") || "";
-    this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_signature", signatureValid, paymentIdPrefix: paymentId.slice(0, 8), callbackSubscriptionIdPrefix: subscriptionId.slice(0, 8), storedAttemptSubscriptionIdPrefix: local.stored_subscription_id.slice(0, 8), subscriptionIdsMatch, currentSubscriptionIdPrefix: local.current_subscription_id?.slice(0, 8) || "missing", currentSubscriptionMatchesCallback, signatureLength: signature.length, expectedHmacPrefix: expected.toString("hex").slice(0, 8), receivedHmacPrefix: signature.slice(0, 8).toLowerCase(), keyIdPrefix: keyId.startsWith("rzp_test_") ? "rzp_test" : keyId.startsWith("rzp_live_") ? "rzp_live" : "other", keySecretLength: keySecret.length }));
+    const callbackKeyId = typeof body.razorpay_key_id === "string" ? body.razorpay_key_id.trim() : "";
+    const keyIdPrefix = (value: string) => value.startsWith("rzp_test_") ? "rzp_test" : value.startsWith("rzp_live_") ? "rzp_live" : value ? "other" : "missing";
+    this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_signature", signatureValid, paymentIdPrefix: paymentId.slice(0, 8), callbackSubscriptionIdPrefix: subscriptionId.slice(0, 8), storedAttemptSubscriptionIdPrefix: local.stored_subscription_id.slice(0, 8), subscriptionIdsMatch, currentSubscriptionIdPrefix: local.current_subscription_id?.slice(0, 8) || "missing", currentSubscriptionMatchesCallback, signatureLength: signature.length, expectedHmacPrefix: expected.toString("hex").slice(0, 8), receivedHmacPrefix: signature.slice(0, 8).toLowerCase(), keyIdPrefix: keyIdPrefix(keyId), checkoutResponseKeyIdPrefix: keyIdPrefix(callbackKeyId), checkoutKeyIdMatchesEnv: Boolean(callbackKeyId) && callbackKeyId === keyId, keySecretLength: keySecret.length }));
     if (!subscriptionIdsMatch || !currentSubscriptionMatchesCallback) {
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "subscription_retry_is_not_current", subscriptionIdsMatch, currentSubscriptionMatchesCallback, callbackSubscriptionIdPrefix: subscriptionId.slice(0, 8), storedAttemptSubscriptionIdPrefix: local.stored_subscription_id.slice(0, 8), currentSubscriptionIdPrefix: local.current_subscription_id?.slice(0, 8) || "missing" }));
       throw new UnauthorizedException("This checkout was superseded by a newer subscription attempt. Reopen checkout and use the latest payment link.");
@@ -240,14 +242,19 @@ export class SubscriptionController {
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason, providerError }));
       throw new BadGatewayException("Razorpay payment confirmation failed. Your subscription was not activated by this callback. If Razorpay shows success, wait for webhook processing or contact support.");
     }
-    const paymentSubscriptionMatches = payment.subscription_id === local.stored_subscription_id;
-    const paymentStatusSupported = ["captured", "authorized"].includes(payment.status);
-    this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_payment", paymentIdPrefix: paymentId.slice(0, 8), paymentStatus: payment.status || "missing", paymentAmountPaise: Number(payment.amount) || 0, paymentCurrency: payment.currency || "missing", paymentSubscriptionIdPrefix: typeof payment.subscription_id === "string" ? payment.subscription_id.slice(0, 8) : "missing", paymentSubscriptionMatches, paymentStatusSupported }));
-    if (!paymentStatusSupported || !paymentSubscriptionMatches || payment.currency !== "INR") {
-      this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: !paymentStatusSupported ? "unsupported_payment_status" : !paymentSubscriptionMatches ? "payment_subscription_id_mismatch" : "payment_currency_mismatch", paymentStatus: payment.status || "missing", paymentAmountPaise: Number(payment.amount) || 0, paymentSubscriptionMatches, paymentCurrency: payment.currency || "missing" }));
+    const paymentSubscriptionIdPresent = typeof payment.subscription_id === "string" && payment.subscription_id.length > 0;
+    const paymentSubscriptionMatches = paymentSubscriptionIdPresent ? payment.subscription_id === local.stored_subscription_id : null;
+    const paymentStatusSupported = ["captured", "authorized", "refunded"].includes(payment.status);
+    const paymentAmountPaise = Number(payment.amount) || 0;
+    const mandateAuthorization = paymentAmountPaise === 500 && ["authorized", "refunded"].includes(payment.status);
+    const fullChargeCaptured = payment.status === "captured" && paymentAmountPaise === Number(local.total_paise);
+    this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_payment", paymentIdPrefix: paymentId.slice(0, 8), paymentStatus: payment.status || "missing", paymentAmountPaise, paymentCurrency: payment.currency || "missing", paymentSubscriptionIdPrefix: paymentSubscriptionIdPresent ? payment.subscription_id.slice(0, 8) : "missing", paymentSubscriptionIdPresent, paymentSubscriptionMatches, paymentStatusSupported, mandateAuthorization, fullChargeCaptured }));
+    if (!paymentStatusSupported || paymentSubscriptionMatches === false || payment.currency !== "INR" || (!mandateAuthorization && !fullChargeCaptured)) {
+      const reason = !paymentStatusSupported ? "unsupported_payment_status" : paymentSubscriptionMatches === false ? "payment_subscription_id_mismatch" : payment.currency !== "INR" ? "payment_currency_mismatch" : payment.status === "refunded" ? "full_charge_refunded" : "payment_amount_mismatch";
+      this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason, paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, paymentCurrency: payment.currency || "missing" }));
       throw new UnauthorizedException("Razorpay has not confirmed this subscription authorization.");
     }
-    if (!signatureValid) {
+    if (!signatureValid || mandateAuthorization || !paymentSubscriptionIdPresent) {
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "checking_provider_records", paymentIdPrefix: paymentId.slice(0, 8), subscriptionIdPrefix: local.stored_subscription_id.slice(0, 8), paymentStatus: payment.status, paymentAmountPaise: Number(payment.amount) || 0, paymentSubscriptionMatches }));
       let providerSubscription: any;
       let providerPlan: any;
@@ -266,21 +273,21 @@ export class SubscriptionController {
       const expectedPeriod = local.billing_cycle === "annual" ? "yearly" : "monthly";
       const expectedTotal = Number(local.total_paise);
       const fetchedPlanAmount = Number(providerPlan?.item?.amount) || 0;
-      const planMatches = providerPlan?.item?.currency === "INR" && fetchedPlanAmount === expectedTotal && providerPlan?.period === expectedPeriod && Number(providerPlan?.interval) === 1;
+      const providerCustomerId = typeof providerSubscription?.customer_id === "string" ? providerSubscription.customer_id : providerSubscription?.customer?.id;
+      const planMatches = providerPlan?.id === local.razorpay_plan_id && providerPlan?.item?.currency === "INR" && fetchedPlanAmount === expectedTotal && providerPlan?.period === expectedPeriod && Number(providerPlan?.interval) === 1;
       const subscriptionMatches = providerSubscription?.id === local.stored_subscription_id && ["authenticated", "active"].includes(providerSubscription?.status) && providerSubscription?.plan_id === providerPlan?.id;
-      // Razorpay's subscription authorization is often a small mandate payment (₹5),
-      // not the recurring plan charge. For authorized payments, trust the association
-      // only after the fetched authenticated subscription and recurring plan match the
-      // workspace's stored amount/cycle. Captured payments must match the plan amount.
-      const paymentAmountMatches = payment.status === "authorized"
-        ? Number(payment.amount) > 0
-        : fetchedPlanAmount === expectedTotal && Number(payment.amount) === expectedTotal;
-      this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_fallback_details", paymentStatus: payment.status || "missing", paymentAmountPaise: Number(payment.amount) || 0, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionIdPrefix: typeof providerSubscription?.id === "string" ? providerSubscription.id.slice(0, 8) : "missing", fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "missing", expectedPlanCycle: local.billing_cycle, expectedPlanPeriod: expectedPeriod, planMatches, subscriptionMatches, paymentAmountMatches }));
-      if (!planMatches || !subscriptionMatches || !paymentAmountMatches) {
-        this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "rejected", reason: !subscriptionMatches ? "subscription_status_or_id_mismatch" : !planMatches ? "plan_amount_or_cycle_mismatch" : "authorization_amount_mismatch", paymentStatus: payment.status, paymentAmountPaise: Number(payment.amount) || 0, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "unknown", expectedPlanCycle: local.billing_cycle, expectedPeriod }));
+      // Razorpay may refund its ₹5 setup mandate immediately and omit subscription_id
+      // from that payment. The latest server-stored subscription and customer are the
+      // authority; the recurring plan must still exactly match this checkout.
+      const customerMatches = Boolean(local.razorpay_customer_id) && providerCustomerId === local.razorpay_customer_id;
+      const paymentAmountMatches = mandateAuthorization || fullChargeCaptured;
+      this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_fallback_details", paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionIdPrefix: typeof providerSubscription?.id === "string" ? providerSubscription.id.slice(0, 8) : "missing", fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "missing", expectedPlanCycle: local.billing_cycle, expectedPlanPeriod: expectedPeriod, planMatches, subscriptionMatches, customerMatches, paymentAmountMatches }));
+      if (!planMatches || !subscriptionMatches || !customerMatches || !paymentAmountMatches) {
+        const reason = !subscriptionMatches ? "subscription_status_or_id_mismatch" : !customerMatches ? "subscription_customer_mismatch" : !planMatches ? "plan_amount_or_cycle_mismatch" : "authorization_amount_mismatch";
+        this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "rejected", reason, paymentStatus: payment.status, paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "unknown", expectedPlanCycle: local.billing_cycle, expectedPeriod }));
         throw new UnauthorizedException("Razorpay payment, subscription, or plan does not match this workspace checkout.");
       }
-      this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "accepted", signatureMismatch: true, paymentStatus: payment.status, paymentAmountPaise: Number(payment.amount) || 0, paymentSubscriptionMatches, expectedPlanAmountPaise: expectedTotal, fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanCycle: local.billing_cycle, fetchedPlanPeriod: providerPlan.period, subscriptionStatus: providerSubscription.status }));
+      this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "accepted", signatureMismatch: !signatureValid, paymentStatus: payment.status, paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, customerMatches, expectedPlanAmountPaise: expectedTotal, fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanCycle: local.billing_cycle, fetchedPlanPeriod: providerPlan.period, subscriptionStatus: providerSubscription.status }));
     }
     const result = await transaction(async client => {
       const sub = await client.query("SELECT * FROM core.subscriptions WHERE organization_id=$1 AND razorpay_subscription_id=$2 FOR UPDATE", [req.principal.organizationId, local.stored_subscription_id]);
@@ -294,12 +301,12 @@ export class SubscriptionController {
         this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "checkout_payment_record_missing" }));
         throw new UnauthorizedException("Payment record was not found.");
       }
-      const mandateAuthorization = payment.status === "authorized";
-      if (!mandateAuthorization && (payment.status !== "authorized" && payment.status !== "captured" || Number(payment.amount) !== Number(record.total_paise) || payment.currency !== "INR")) {
+      const mandateAuthorization = Number(payment.amount) === 500 && ["authorized", "refunded"].includes(payment.status);
+      if (!mandateAuthorization && (payment.status !== "captured" || Number(payment.amount) !== Number(record.total_paise) || payment.currency !== "INR")) {
         this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "amount_or_currency_mismatch" }));
         throw new UnauthorizedException("Razorpay payment amount or currency does not match this workspace checkout.");
       }
-      if (payment.status === "authorized" || mandateAuthorization) {
+      if (mandateAuthorization) {
         await client.query("UPDATE core.subscription_payments SET status='authorized',razorpay_payment_id=$2 WHERE id=$1", [record.id, paymentId]);
         await client.query("UPDATE core.subscriptions SET plan=$2,billing_cycle=$3,status='active',period_start=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END,period_end=CASE WHEN trial_ends_at>now() THEN trial_ends_at ELSE now() END+CASE WHEN $3='annual' THEN interval '1 year' ELSE interval '1 month' END,grace_until=NULL,cancel_at_period_end=false,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, record.plan, record.billing_cycle]);
         await client.query("UPDATE core.licenses SET status='active',expires_at=CASE WHEN (SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1)>now() THEN (SELECT trial_ends_at FROM core.subscriptions WHERE organization_id=$1) ELSE now() END+CASE WHEN $2='annual' THEN interval '1 year' ELSE interval '1 month' END WHERE organization_id=$1", [req.principal.organizationId, record.billing_cycle]);
@@ -351,6 +358,7 @@ export class SubscriptionController {
 export class RazorpayWebhookController {
   private readonly logger = new Logger(RazorpayWebhookController.name);
   @Post("razorpay")
+  @HttpCode(200)
   async receive(@Req() req: Request, @Headers("x-razorpay-signature") signature?: string, @Headers("x-razorpay-event-id") eventId?: string) {
     const secret = envValue("RAZORPAY_WEBHOOK_SECRET");
     const rawSignatureHeader = req.headers["x-razorpay-signature"];
@@ -361,6 +369,9 @@ export class RazorpayWebhookController {
     try { event = JSON.parse(raw.toString("utf8")); } catch { event = {}; }
     if (!event || typeof event !== "object") event = {};
     const kind = /^[a-zA-Z0-9._-]{1,80}$/.test(String(event.event || "")) ? String(event.event) : "unknown";
+    // Health probes and CDN-generated requests are not Razorpay deliveries. Acknowledge
+    // them without logging noisy warnings; only recognized event types enter validation.
+    if (kind === "unknown") return { received: true, ignored: true };
     const subEntity = event.payload?.subscription?.entity || event.payload?.payment?.entity;
     const razorpaySubscriptionId = subEntity?.id?.startsWith?.("sub_") ? subEntity.id : subEntity?.subscription_id;
     const org = razorpaySubscriptionId ? (await query<{ organization_id: string }>("SELECT organization_id FROM core.subscriptions WHERE razorpay_subscription_id=$1", [razorpaySubscriptionId])).rows[0]?.organization_id : undefined;
