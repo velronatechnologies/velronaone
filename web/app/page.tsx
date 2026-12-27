@@ -721,14 +721,14 @@ function ProductLanding({
         <div className="product-section-heading">
           <p className="product-eyebrow">PILOT ACCESS</p>
           <h2>Choose a starting point for your business.</h2>
-          <p>Starter, Growth, and Multi-Branch plans are billed annually plus GST. Monthly billing is available at 20% above the listed rate.</p>
+          <p>Starter, Growth, and Multi-Branch plans are billed annually plus 18% GST. Monthly billing is available at 20% above the listed rate. Every workspace gets a 14-day free trial with no card.</p>
         </div>
         <div className="pilot-pricing-grid">
           {([
-            ["Starter",process.env.NEXT_PUBLIC_PRICE_STARTER || "₹499/month","Billing, stock and customer records"],
-            ["Growth",process.env.NEXT_PUBLIC_PRICE_BUSINESS || "₹999/month","Purchases, collections and daily reports"],
-            ["Multi-Branch",process.env.NEXT_PUBLIC_PRICE_MULTI_BRANCH || "₹1,999/month","Branch-wise operations and stock movement"],
-          ] as const).map(([name,price,description]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{displayPilotPrice(price)}</strong><small className="pilot-price-note">per month · billed annually + GST</small><button className="product-button product-button-dark" type="button" onClick={openDemo}>Book a demo <span aria-hidden="true">→</span></button></article>)}
+            ["Starter","₹499/month","Billing, stock and customer records","starter"],
+            ["Growth","₹999/month","Purchases, collections and daily reports","growth"],
+            ["Multi-Branch","₹1,999/month","Branch-wise operations and stock movement","multi_branch"],
+          ] as const).map(([name,price,description,slug]) => <article className="pilot-pricing-card" key={name}><p className="product-eyebrow">VELRONA ONE · {name.toUpperCase()}</p><h3>{name}</h3><p>{description}</p><strong className="pilot-price">{displayPilotPrice(price)}</strong><small className="pilot-price-note">per month · billed annually + 18% GST</small><a className="product-button product-button-dark" href={`/checkout?plan=${slug}&cycle=annual`}>Choose {name} <span aria-hidden="true">→</span></a></article>)}
         </div>
         {demoOpen && <section className="pilot-demo-form-wrap" id="pilot-demo-contact" aria-labelledby="pilot-demo-title"><div><p className="product-eyebrow">BOOK A DEMO</p><h3 id="pilot-demo-title">Choose how to reach us.</h3><p>Speak with the Velrona One team or send a demo request.</p><div className="pilot-demo-contact-actions">{demoHref && <a className="product-button product-button-dark" href={demoHref} target="_blank" rel="noreferrer">WhatsApp us <span aria-hidden="true">↗</span></a>}<a className="product-button product-button-light" href="tel:+914224802421">Call 0422-4802421</a></div></div><form className="pilot-demo-form" onSubmit={submitDemoRequest}><label>Your name<input name="name" required maxLength={120} autoComplete="name" /></label><label>Work email<input name="email" type="email" required maxLength={254} autoComplete="email" /></label><label>Company<input name="company" required maxLength={160} autoComplete="organization" /></label><label>Phone <span>(optional)</span><input name="phone" type="tel" maxLength={40} autoComplete="tel" /></label><label className="pilot-demo-message">What would you like to see? <span>(optional)</span><textarea name="message" maxLength={1000} rows={3}/></label><div className="pilot-demo-actions"><button className="product-button product-button-dark" disabled={demoBusy}>{demoBusy ? "Sending…" : "Send request"} <span aria-hidden="true">→</span></button><button className="product-signin" type="button" onClick={() => setDemoOpen(false)}>Close</button></div>{demoMessage && <p className="pilot-demo-feedback" role="status">{demoMessage}</p>}</form></section>}
       </section>
@@ -878,6 +878,7 @@ export default function Home() {
     inventory: "",
   });
   const [licenseDates, setLicenseDates] = useState<Record<string, string>>({});
+  const [subscriptionSummary, setSubscriptionSummary] = useState<{ status?: string; plan?: string; trial_ends_at?: string | null; period_end?: string | null } | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register" | "forgot" | "reset">("register");
@@ -891,6 +892,11 @@ export default function Home() {
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
+    const billingPlan = params.get("billingPlan");
+    if (["starter", "growth", "multi_branch"].includes(billingPlan || "")) {
+      sessionStorage.setItem("velrona-checkout-return", `/checkout?plan=${encodeURIComponent(billingPlan!)}&cycle=${encodeURIComponent(params.get("cycle") === "monthly" ? "monthly" : "annual")}`);
+      setAuthMode("login"); setShowAuth(true);
+    }
     const invitation = params.get("invite");
     if (invitation) setInviteToken(invitation);
     const reset = params.get("resetPassword");
@@ -939,6 +945,13 @@ export default function Home() {
     },
     [token,selectedBranchId],
   );
+
+  useEffect(() => {
+    if (!token) { setSubscriptionSummary(null); return; }
+    let active = true;
+    api<{ status?: string; plan?: string; trial_ends_at?: string | null; period_end?: string | null }>("/billing/status").then(value => { if (active) setSubscriptionSummary(value); }).catch(() => { if (active) setSubscriptionSummary(null); });
+    return () => { active = false; };
+  }, [token, api]);
 
   const refresh = useCallback(async () => {
     if (!token) return;
@@ -1194,6 +1207,10 @@ export default function Home() {
       setToken(result.token);
       setOnboardingStep("checking");
       form.reset();
+      if (authMode === "login") {
+        const checkout = sessionStorage.getItem("velrona-checkout-return");
+        if (checkout) { sessionStorage.removeItem("velrona-checkout-return"); window.location.assign(checkout); return; }
+      }
     });
   }
 
@@ -2609,8 +2626,9 @@ export default function Home() {
         </nav>
         <div className="sidebar-bottom">
           <div className="plan-card">
-            <span className="plan-dot" /> Trial workspace
-            <small>Billing and Inventory are available</small>
+            <span className="plan-dot" /> {subscriptionSummary?.plan === "multi_branch" ? "Multi-Branch" : subscriptionSummary?.plan ? subscriptionSummary.plan[0].toUpperCase() + subscriptionSummary.plan.slice(1) : "Trial workspace"}
+            <small>{subscriptionSummary?.status || "14-day trial"} · upgrade when ready</small>
+            <a className="plan-upgrade-link" href="/billing">Plan &amp; billing</a>
           </div>
           <button className="change-tool" onClick={() => { setMessage(""); setOnboardingStep("tools"); }}>▦ <span>Switch tool</span></button>
           <button className="signout" onClick={signOut}>
@@ -2684,6 +2702,7 @@ export default function Home() {
           </div>
         </header>
         <main className="content">
+          {subscriptionSummary && subscriptionSummary.status !== "active" && <aside className={`subscription-status-banner ${subscriptionSummary.status === "read_only" ? "is-read-only" : ""}`}><span>{subscriptionSummary.status === "read_only" ? "This workspace is read-only. Your data is safe." : subscriptionSummary.status === "past_due" ? "A subscription payment needs attention." : `Free trial ends ${subscriptionSummary.trial_ends_at ? new Date(subscriptionSummary.trial_ends_at).toLocaleDateString("en-IN") : "soon"}.`}</span><a href="/billing">Review plan &amp; billing</a></aside>}
           <div className="page-heading">
             <div>
               <p className="eyebrow">
