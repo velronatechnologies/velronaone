@@ -19,11 +19,15 @@ const gateway = createServer(async (req, res) => {
   res.setHeader("content-type", "application/json");
   const path = req.url || "";
   const parsedBody = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
-  if (path === failGatewayPath) { failGatewayPath = null; res.statusCode = 500; res.end(JSON.stringify({ error: "mock provider failure" })); }
+  if (path === failGatewayPath) { failGatewayPath = null; res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "mock provider rejected customer email owner-private@example.test", field: "test_field", source: "business", step: "payment_initiation" } })); }
   else if (path === "/customers") res.end(JSON.stringify({ id: "cus_test_1" }));
   else if (path === "/plans") { createdPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: `plan_test_${randomUUID()}` })); }
   else if (path.startsWith("/subscriptions/") && !path.endsWith("/cancel") && req.method === "POST") { scheduledPlanBodies.push(parsedBody); res.end(JSON.stringify({ id: testSubscriptionId, status: "active" })); }
-  else if (path === "/subscriptions" && req.method === "POST") { subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: "https://rzp.test/sub_test_1" })); }
+  else if (path === "/subscriptions" && req.method === "POST") {
+    if (parsedBody.customer_notify !== true || parsedBody.quantity !== 1) {
+      res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "customer_notify must be boolean", field: "customer_notify", source: "business", step: "payment_initiation" } }));
+    } else { subscriptionRequestBody = parsedBody; res.end(JSON.stringify({ id: testSubscriptionId, short_url: "https://rzp.test/sub_test_1" })); }
+  }
   else if (path === `/subscriptions/${testSubscriptionId}/cancel`) res.end(JSON.stringify({ id: testSubscriptionId, status: "cancelled" }));
   else if (path === `/subscriptions/${testSubscriptionId}` && req.method === "POST") res.end(JSON.stringify({ id: testSubscriptionId, status: "active" }));
   else if (path === `/payments/${testPaymentId}`) res.end(JSON.stringify({ id: testPaymentId, status: "captured", subscription_id: testSubscriptionId, amount: 706584, currency: "INR" }));
@@ -35,7 +39,9 @@ const portServer = createServer(); await new Promise(resolve => portServer.liste
 const jwtSecret = randomBytes(48).toString("base64url");
   const keySecret = `test_${randomBytes(20).toString("hex")}`;
 const webhookSecret = `test_${randomBytes(20).toString("hex")}`;
-  const server = spawn("node", ["-r", "ts-node/register/transpile-only", "src/main.ts"], { cwd: new URL("..", import.meta.url), stdio: ["ignore", "ignore", "inherit"], env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, HOST: "127.0.0.1", PORT: String(apiPort), NODE_ENV: "test", RAZORPAY_KEY_ID: "rzp_test_local_only", RAZORPAY_KEY_SECRET: `  ${keySecret}  `, RAZORPAY_WEBHOOK_SECRET: `  ${webhookSecret}  `, RAZORPAY_API_BASE_URL: `http://127.0.0.1:${gatewayPort}`, BUSINESS_STATE_CODE: "33" } });
+  let serverLogs = "";
+  const server = spawn("node", ["-r", "ts-node/register/transpile-only", "src/main.ts"], { cwd: new URL("..", import.meta.url), stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, DATABASE_URL: databaseUrl, JWT_SECRET: jwtSecret, HOST: "127.0.0.1", PORT: String(apiPort), NODE_ENV: "test", RAZORPAY_KEY_ID: "rzp_test_local_only", RAZORPAY_KEY_SECRET: `  ${keySecret}  `, RAZORPAY_WEBHOOK_SECRET: `  ${webhookSecret}  `, RAZORPAY_API_BASE_URL: `http://127.0.0.1:${gatewayPort}`, BUSINESS_STATE_CODE: "33" } });
+  server.stderr.on("data", chunk => { serverLogs += chunk.toString(); });
 const base = `http://127.0.0.1:${apiPort}`;
 async function request(path, method = "GET", body, token, headers = {}) {
   const response = await fetch(base + path, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
@@ -76,12 +82,16 @@ try {
   const foundingQuote = await request("/billing/quote", "POST", { plan: "growth", cycle: "monthly" }, token);
   assert.deepEqual([foundingQuote.data.taxablePaise, foundingQuote.data.cgstPaise, foundingQuote.data.sgstPaise, foundingQuote.data.totalPaise], [49900, 4491, 4491, 58882]);
   await request("/billing/founding", "POST", { enabled: false }, token);
-  failGatewayPath = "/customers";
+  failGatewayPath = "/subscriptions";
   const createFailure = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(createFailure.status, 502); assert.match(createFailure.data.message, /could not start checkout/i);
+  for (let attempt=0; attempt<20 && !serverLogs.includes("razorpay_checkout_create_failed"); attempt++) await new Promise(resolve=>setTimeout(resolve,25));
+  assert.match(serverLogs, /"httpStatus":400/); assert.match(serverLogs, /"operation":"subscription_create"/); assert.match(serverLogs, /"code":"BAD_REQUEST_ERROR"/); assert.match(serverLogs, /"field":"test_field"/); assert.match(serverLogs, /"source":"business"/); assert.match(serverLogs, /"step":"payment_initiation"/); assert.match(serverLogs, /\[redacted-email\]/); assert.doesNotMatch(serverLogs, /owner-private@example\.test/);
   const checkout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(checkout.status, 201, JSON.stringify(checkout.data)); assert.equal(checkout.data.subscriptionId, testSubscriptionId);
   assert.equal(createdPlanBodies.at(-1)?.period, "yearly", "annual checkout creates a yearly Razorpay plan");
+  assert.deepEqual(createdPlanBodies.at(-1), { period: "yearly", interval: 1, item: { name: "Velrona One starter annual", amount: 706584, currency: "INR", description: "Velrona One workspace subscription including GST" } });
+  assert.equal(subscriptionRequestBody?.customer_notify, true); assert.equal(subscriptionRequestBody?.quantity, 1);
   assert.ok(subscriptionRequestBody?.start_at > Math.floor(Date.now()/1000) + 13*86400, "trial subscription must start after the no-card free trial");
   const paySignature = createHmac("sha256", keySecret).update(`${testPaymentId}|${testSubscriptionId}`).digest("hex");
   const wrong = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: "0".repeat(64) }, token);
