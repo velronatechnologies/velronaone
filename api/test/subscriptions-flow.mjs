@@ -30,7 +30,8 @@ const gateway = createServer(async (req, res) => {
   }
   else if (path === "/customers" && req.method === "POST") {
     customerCreateRequests++;
-    const existing = razorpayCustomers.find(item => item.email?.toLowerCase() === String(parsedBody.email || "").toLowerCase());
+    const contact = String(parsedBody.contact || "").replace(/\D/g, "");
+    const existing = razorpayCustomers.find(item => item.email?.toLowerCase() === String(parsedBody.email || "").toLowerCase() || (contact && String(item.contact || "").replace(/\D/g, "") === contact));
     if (existing) { res.statusCode = 400; res.end(JSON.stringify({ error: { code: "BAD_REQUEST_ERROR", description: "Customer already exists for the merchant", field: "email", source: "business", step: "customer_create" } })); }
     else {
       const customer = { id: `cus_test_${randomUUID()}`, email: parsedBody.email, contact: parsedBody.contact };
@@ -166,12 +167,16 @@ try {
   assert.equal((await request("/billing/status", "GET", undefined, token)).data.status, "read_only");
 
   const otherOwnerEmail = `other-${id}@example.test`;
+  await db.query("UPDATE core.organizations SET phone_e164='+919999000002' WHERE id=$1", [other.data.organizationId]);
   for (let index = 0; index < 100; index++) razorpayCustomers.push({ id: `cus_filler_${id}_${index}`, email: `filler-${id}-${index}@example.test`, contact: `91999900${String(index).padStart(4, "0")}` });
-  const preexisting = { id: `cus_existing_${randomUUID()}`, email: otherOwnerEmail, contact: "919999000002" };
+  const contactOnlyDecoy = { id: `cus_contact_decoy_${randomUUID()}`, email: `different-${id}@example.test`, contact: "919999000002" };
+  const preexisting = { id: `cus_existing_${randomUUID()}`, email: otherOwnerEmail, contact: "919999000003" };
+  razorpayCustomers.push(contactOnlyDecoy);
   razorpayCustomers.push(preexisting);
   const recovered = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, other.data.token);
   assert.equal(recovered.status, 201, `${JSON.stringify(recovered.data)}\n${serverLogs}`);
   assert.equal(recovered.data.customerId, preexisting.id, "Customer already exists error recovers from the merchant customer list");
+  assert.notEqual(recovered.data.customerId, contactOnlyDecoy.id, "contact-only match with a different email is not reused");
   assert.notEqual(recovered.data.customerId, checkout.data.customerId, "different workspace email does not reuse another workspace's customer");
   const otherStoredCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [other.data.organizationId]);
   assert.equal(otherStoredCustomer.rows[0].razorpay_customer_id, preexisting.id, "recovered id is saved only on the matching workspace subscription");

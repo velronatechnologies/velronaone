@@ -55,20 +55,22 @@ const normalizedContact = (value?: string | null) => value?.replace(/\D/g, "") |
 async function findExistingRazorpayCustomer(email: string, contact?: string | null): Promise<RazorpayCustomer | undefined> {
   const wantedEmail = normalizedEmail(email);
   const wantedContact = normalizedContact(contact);
-  let contactMatch: RazorpayCustomer | undefined;
   // Razorpay's customer list is merchant-wide. Reuse an existing customer only for the
-  // exact billing email (or, if no email match exists, an exact contact match). A shared
-  // billing email across workspaces intentionally maps to the same provider customer;
-  // each workspace still stores its own customer id in its own subscription row.
+  // exact billing email. Contact is a tie-breaker if the merchant has duplicate entries
+  // for that same email; it must never cause reuse across different workspace emails.
+  // A shared billing email across workspaces intentionally maps to the same provider
+  // customer; each workspace still stores its own id in its own subscription row.
+  let emailMatch: RazorpayCustomer | undefined;
   for (let skip = 0; skip < 10000; skip += 100) {
     const page = await razorpay(`/customers?count=100&skip=${skip}`) as { items?: RazorpayCustomer[] };
     const items = Array.isArray(page.items) ? page.items : [];
-    const emailMatch = items.find(item => normalizedEmail(item.email) === wantedEmail && wantedEmail);
-    if (emailMatch?.id) return emailMatch;
-    if (!contactMatch && wantedContact) contactMatch = items.find(item => normalizedContact(item.contact) === wantedContact && wantedContact);
+    const matches = wantedEmail ? items.filter(item => normalizedEmail(item.email) === wantedEmail) : [];
+    const contactMatch = wantedContact ? matches.find(item => normalizedContact(item.contact) === wantedContact) : undefined;
+    if (contactMatch?.id) return contactMatch;
+    if (!emailMatch) emailMatch = matches.find(item => item.id);
     if (items.length < 100) break;
   }
-  return contactMatch;
+  return emailMatch;
 }
 
 async function resolveRazorpayCustomer(email: string, name: string, contact?: string | null): Promise<RazorpayCustomer> {
