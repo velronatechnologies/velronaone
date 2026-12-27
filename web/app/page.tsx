@@ -448,8 +448,11 @@ function ProductLanding({
   const [demoMessage, setDemoMessage] = useState("");
   function displayPilotPrice(value: string) {
     const price = value.trim();
-    if (/^₹/.test(price) || !/^\d[\d,]*(?:\.\d+)?(?:\s*\/\s*month)?$/i.test(price)) return price;
-    return `₹${price.replace(/\s*\/\s*month$/i, "")}/month`;
+    const amount = price.replace(/^₹\s*/, "").replace(/\s*\/\s*month$/i, "");
+    if (!/^\d[\d,]*(?:\.\d+)?$/.test(amount)) return price;
+    const numeric = Number(amount.replace(/,/g, ""));
+    if (!Number.isFinite(numeric)) return price;
+    return `₹${numeric.toLocaleString("en-IN", { maximumFractionDigits: 2 })}/month`;
   }
   useEffect(() => {
     if (demoOpen) document.getElementById("pilot-demo-title")?.scrollIntoView({ behavior: "smooth", block: "center" });
