@@ -79,6 +79,40 @@ try {
   assert.equal(loggedIn.status, 201);
   assert.equal((await request('/auth/me', 'GET', undefined, loggedIn.data.token)).data.emailVerified, true);
 
+  const licenseDb = new Client({ connectionString: databaseUrl });
+  await licenseDb.connect();
+  try {
+    const initialTrial = await licenseDb.query(
+      'SELECT expires_at,now() AS checked_at FROM core.licenses WHERE organization_id=$1',
+      [registered.data.organizationId],
+    );
+    assert.equal(initialTrial.rowCount, 1);
+    const initialDays = (new Date(initialTrial.rows[0].expires_at).getTime() - new Date(initialTrial.rows[0].checked_at).getTime()) / 86_400_000;
+    assert.ok(Math.abs(initialDays - 14) < 0.01, `new signup trial should be 14 days, got ${initialDays}`);
+
+    const priorTrial = await licenseDb.query(
+      "UPDATE core.licenses SET expires_at=now()+interval '26 days' WHERE organization_id=$1 RETURNING expires_at",
+      [registered.data.organizationId],
+    );
+    const preservedExpiry = new Date(priorTrial.rows[0].expires_at).getTime();
+    const secondId = randomUUID();
+    const secondSignup = await request('/auth/register', 'POST', { organizationName: `Pilot trial ${secondId.slice(0, 8)}`, email: `trial-${secondId}@example.test`, password: 'test-password-123456', gstNotRegistered: true, countryCode: 'IN', addressLine1: '2 Test Street', city: 'Chennai', state: 'Tamil Nadu', postalCode: '600001' });
+    assert.equal(secondSignup.status, 201);
+    const unchangedTrial = await licenseDb.query(
+      'SELECT expires_at FROM core.licenses WHERE organization_id=$1',
+      [registered.data.organizationId],
+    );
+    assert.equal(new Date(unchangedTrial.rows[0].expires_at).getTime(), preservedExpiry, 'registering a new workspace must not shorten or rewrite an existing trial end');
+    const secondTrial = await licenseDb.query(
+      'SELECT expires_at,now() AS checked_at FROM core.licenses WHERE organization_id=$1',
+      [secondSignup.data.organizationId],
+    );
+    const secondDays = (new Date(secondTrial.rows[0].expires_at).getTime() - new Date(secondTrial.rows[0].checked_at).getTime()) / 86_400_000;
+    assert.ok(Math.abs(secondDays - 14) < 0.01, `new signup trial should be 14 days, got ${secondDays}`);
+  } finally {
+    await licenseDb.end();
+  }
+
   const ownerToken = loggedIn.data.token;
   const demo = await request('/public/demo-requests', 'POST', { name: 'Pilot Visitor', email: `visitor-${id}@example.test`, company: 'Pilot Visitor Company' });
   assert.equal(demo.status, 201);
@@ -133,7 +167,7 @@ try {
   assert.equal(Number(counts.rows[0].expenses), 0);
   assert.equal(Number(counts.rows[0].sample_registry), 0);
   await db.end();
-  console.log('PASS pilot essentials: email verify/reset, prior-session invalidation, sample load/ledger sale/removal; no token or secret output.');
+  console.log('PASS pilot essentials: 14-day new trials, existing trial expiry preservation, email verify/reset, prior-session invalidation, sample load/ledger sale/removal; no token or secret output.');
 } finally {
   server.kill('SIGTERM');
   await new Promise((resolve) => mailer.close(resolve));

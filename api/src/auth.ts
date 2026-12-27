@@ -321,7 +321,7 @@ export class AuthController {
           [org.rows[0].id, user.rows[0].id],
         );
         await client.query(
-          "INSERT INTO core.licenses(organization_id,status,expires_at) VALUES($1,'trial',now() + interval '30 days')",
+          "INSERT INTO core.licenses(organization_id,status,expires_at) VALUES($1,'trial',now() + interval '14 days')",
           [org.rows[0].id],
         );
         return { userId: user.rows[0].id, organizationId: org.rows[0].id, sessionVersion: user.rows[0].session_version };
