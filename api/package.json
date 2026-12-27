@@ -19,7 +19,8 @@
     "test:next-phase": "node test/next-phase-flow.mjs",
     "test:roles": "node test/roles-permissions-flow.mjs",
     "test:returns": "node test/returns-flow.mjs",
-    "test:commercial": "node test/commercial-flow.mjs"
+    "test:commercial": "node test/commercial-flow.mjs",
+    "test:pilot-essentials": "node test/pilot-essentials-flow.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",

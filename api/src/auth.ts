@@ -26,6 +26,7 @@ import { Request } from "express";
 import jwt from "jsonwebtoken";
 import { query, transaction } from "./db";
 import { enforcePermission, permissionFor } from "./permissions";
+import { sendEmail } from "./mailer";
 
 const scrypt = promisify(scryptCallback);
 function requireJwtSecret(): string {
@@ -59,10 +60,11 @@ export type Principal = {
   branchAccessIds: string[];
   branchCanOperate: boolean;
   allBranches: boolean;
+  emailVerified?: boolean;
 };
 export type AuthedRequest = Request & { principal: Principal };
-const tokenFor = (userId: string, organizationId: string) =>
-  jwt.sign({ organizationId }, secret, { subject: userId, expiresIn: "12h" });
+const tokenFor = (userId: string, organizationId: string, sessionVersion = 0) =>
+  jwt.sign({ organizationId, sessionVersion }, secret, { subject: userId, expiresIn: "12h" });
 
 async function hashPassword(password: string) {
   const salt = randomBytes(16).toString("hex");
@@ -105,9 +107,12 @@ export class AuthGuard implements CanActivate {
       can_view_cost: boolean;
       can_delete_invoices: boolean;
       is_active: boolean;
+      session_version: number;
+      email_verified_at: Date | null;
     }> (
       `
-      SELECT m.role,m.can_view_cost,m.can_delete_invoices,m.is_active,l.status,l.expires_at,u.email FROM core.memberships m
+      SELECT m.role,m.can_view_cost,m.can_delete_invoices,m.is_active,l.status,l.expires_at,
+             u.email,u.session_version,u.email_verified_at FROM core.memberships m
       JOIN core.licenses l ON l.organization_id = m.organization_id
       JOIN core.users u ON u.id = m.user_id
       WHERE m.user_id = $1 AND m.organization_id = $2`,
@@ -126,6 +131,7 @@ export class AuthGuard implements CanActivate {
     if (
       !membership ||
       !membership.is_active ||
+      Number(claims.sessionVersion ?? 0) !== membership.session_version ||
       (!platformAdmin &&
         (membership.status === "suspended" ||
           membership.expires_at <= new Date()))
@@ -165,6 +171,7 @@ export class AuthGuard implements CanActivate {
       branchAccessIds: branchRows.map((row)=>row.id),
       branchCanOperate: Boolean(branch?.can_operate) || ["owner","admin","manager"].includes(membership.role) || platformAdmin,
       allBranches,
+      emailVerified: Boolean(membership.email_verified_at),
     };
     // A selected branch is a server-side scope, not only a UI preference.
     // Guard document IDs centrally so routes cannot bypass branch isolation by
@@ -280,6 +287,7 @@ export class AuthController {
     }
     const passwordHash = await hashPassword(body.password);
     try {
+      const verificationToken = randomBytes(32).toString("base64url");
       const ids = await transaction(async (client) => {
         const org = await client.query<{ id: string }>(
           `INSERT INTO core.organizations
@@ -300,9 +308,13 @@ export class AuthController {
             countryCode,
           ],
         );
-        const user = await client.query<{ id: string }>(
-          "INSERT INTO core.users(email, password_hash) VALUES($1,$2) RETURNING id",
+        const user = await client.query<{ id: string; session_version: number }>(
+          "INSERT INTO core.users(email, password_hash) VALUES($1,$2) RETURNING id,session_version",
           [email, passwordHash],
+        );
+        await client.query(
+          "INSERT INTO core.email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '24 hours')",
+          [user.rows[0].id, hashInvite(verificationToken)],
         );
         await client.query(
           "INSERT INTO core.memberships(organization_id,user_id,role) VALUES($1,$2,'owner')",
@@ -312,9 +324,15 @@ export class AuthController {
           "INSERT INTO core.licenses(organization_id,status,expires_at) VALUES($1,'trial',now() + interval '30 days')",
           [org.rows[0].id],
         );
-        return { userId: user.rows[0].id, organizationId: org.rows[0].id };
+        return { userId: user.rows[0].id, organizationId: org.rows[0].id, sessionVersion: user.rows[0].session_version };
       });
-      return { ...ids, token: tokenFor(ids.userId, ids.organizationId) };
+      const origin = (process.env.PUBLIC_APP_URL || process.env.APP_ORIGIN || "https://velronaone.velrona.com").replace(/\/$/, "");
+      const emailVerificationEmailSent = await sendEmail({
+        to: email!,
+        subject: "Verify your Velrona One email",
+        text: `Use this secure link within 24 hours to verify your Velrona One email: ${origin}/?verifyEmail=${encodeURIComponent(verificationToken)}`,
+      });
+      return { userId: ids.userId, organizationId: ids.organizationId, token: tokenFor(ids.userId, ids.organizationId, ids.sessionVersion), emailVerified: false, emailVerificationEmailSent };
     } catch (error) {
       if ((error as { code?: string }).code === "23505")
         throw new ConflictException("Email already registered");
@@ -329,9 +347,10 @@ export class AuthController {
       id: string;
       password_hash: string;
       organization_id: string;
+      session_version: number;
     }>(
       `
-      SELECT u.id, u.password_hash, m.organization_id FROM core.users u
+      SELECT u.id,u.password_hash,u.session_version,m.organization_id FROM core.users u
       JOIN core.memberships m ON m.user_id = u.id WHERE u.email = $1 AND m.is_active AND ($2::uuid IS NULL OR m.organization_id=$2)
       ORDER BY m.organization_id LIMIT 1`,
       [body.email?.trim().toLowerCase(), body.organizationId || null],
@@ -346,8 +365,80 @@ export class AuthController {
     return {
       userId: user.id,
       organizationId: user.organization_id,
-      token: tokenFor(user.id, user.organization_id),
+      token: tokenFor(user.id, user.organization_id, user.session_version),
     };
+  }
+
+  @Post("password-reset/request")
+  async requestPasswordReset(@Req() req: Request, @Body() body: { email?: string }) {
+    rateLimit(`password-reset:${req.ip}`, 8, 15 * 60 * 1000);
+    const email = body.email?.trim().toLowerCase();
+    if (email && email.length <= 254 && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+      const user = await query<{ id: string }>("SELECT id FROM core.users WHERE email=$1", [email]);
+      if (user.rowCount) {
+        const resetToken = randomBytes(32).toString("base64url");
+        await transaction(async (client) => {
+          await client.query("UPDATE core.password_reset_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL", [user.rows[0].id]);
+          await client.query("INSERT INTO core.password_reset_tokens(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '30 minutes')", [user.rows[0].id, hashInvite(resetToken)]);
+        });
+        const origin = (process.env.PUBLIC_APP_URL || process.env.APP_ORIGIN || "https://velronaone.velrona.com").replace(/\/$/, "");
+        await sendEmail({
+          to: email,
+          subject: "Reset your Velrona One password",
+          text: `Use this secure link within 30 minutes to set a new Velrona One password: ${origin}/?resetPassword=${encodeURIComponent(resetToken)}`,
+        });
+      }
+    }
+    return { message: "If an account matches that email, a password reset link will be sent." };
+  }
+
+  @Post("password-reset/complete")
+  async completePasswordReset(@Body() body: { token?: string; password?: string }) {
+    rateLimit("password-reset-complete", 20, 15 * 60 * 1000);
+    if (!body.token || body.token.length < 32 || !body.password || body.password.length < 12 || body.password.length > 256)
+      throw new BadRequestException("Use a valid reset link and a password with at least 12 characters.");
+    const passwordHash = await hashPassword(body.password);
+    await transaction(async (client) => {
+      const token = await client.query<{ id: string; user_id: string }>(
+        "SELECT id,user_id FROM core.password_reset_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() FOR UPDATE",
+        [hashInvite(body.token!)],
+      );
+      if (!token.rowCount) throw new UnauthorizedException("This password reset link is invalid, expired, or already used.");
+      await client.query("UPDATE core.users SET password_hash=$2,session_version=session_version+1 WHERE id=$1", [token.rows[0].user_id, passwordHash]);
+      await client.query("UPDATE core.password_reset_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL", [token.rows[0].user_id]);
+    });
+    return { passwordUpdated: true, message: "Password updated. Sign in with your new password." };
+  }
+
+  @Post("email-verification/verify")
+  async verifyEmail(@Body() body: { token?: string }) {
+    if (!body.token || body.token.length < 32) throw new BadRequestException("Use a valid email verification link.");
+    await transaction(async (client) => {
+      const token = await client.query<{ id: string; user_id: string }>(
+        "SELECT id,user_id FROM core.email_verification_tokens WHERE token_hash=$1 AND used_at IS NULL AND expires_at>now() FOR UPDATE",
+        [hashInvite(body.token!)],
+      );
+      if (!token.rowCount) throw new UnauthorizedException("This email verification link is invalid, expired, or already used.");
+      await client.query("UPDATE core.users SET email_verified_at=COALESCE(email_verified_at,now()) WHERE id=$1", [token.rows[0].user_id]);
+      await client.query("UPDATE core.email_verification_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL", [token.rows[0].user_id]);
+    });
+    return { verified: true, message: "Email verified." };
+  }
+
+  @Post("email-verification/resend")
+  @UseGuards(AuthGuard)
+  async resendVerification(@Req() req: AuthedRequest) {
+    rateLimit(`email-verification:${req.ip}:${req.principal.userId}`, 4, 60 * 60 * 1000);
+    const user = await query<{ email: string; email_verified_at: Date | null }>("SELECT email,email_verified_at FROM core.users WHERE id=$1", [req.principal.userId]);
+    if (!user.rowCount || user.rows[0].email_verified_at) return { sent: false, message: "This email is already verified." };
+    const token = randomBytes(32).toString("base64url");
+    await transaction(async (client) => {
+      await client.query("UPDATE core.email_verification_tokens SET used_at=now() WHERE user_id=$1 AND used_at IS NULL", [req.principal.userId]);
+      await client.query("INSERT INTO core.email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '24 hours')", [req.principal.userId, hashInvite(token)]);
+    });
+    const origin = (process.env.PUBLIC_APP_URL || process.env.APP_ORIGIN || "https://velronaone.velrona.com").replace(/\/$/, "");
+    const sent = await sendEmail({ to: user.rows[0].email, subject: "Verify your Velrona One email", text: `Use this secure link within 24 hours to verify your Velrona One email: ${origin}/?verifyEmail=${encodeURIComponent(token)}` });
+    return { sent, message: sent ? "Verification email sent." : "Email delivery is not configured. Ask your administrator to configure the email provider." };
   }
 
   @Get("me")
@@ -366,9 +457,9 @@ export class AuthController {
   @UseGuards(AuthGuard)
   async switchWorkspace(@Req() req: AuthedRequest, @Body() body: { organizationId?: string }) {
     if (!body.organizationId) throw new BadRequestException("Choose a workspace you belong to.");
-    const result = await query("SELECT 1 FROM core.memberships WHERE user_id=$1 AND organization_id=$2 AND is_active",[req.principal.userId,body.organizationId]);
+    const result = await query<{session_version:number}>("SELECT u.session_version FROM core.memberships m JOIN core.users u ON u.id=m.user_id WHERE m.user_id=$1 AND m.organization_id=$2 AND m.is_active",[req.principal.userId,body.organizationId]);
     if (!result.rowCount) throw new UnauthorizedException("This account does not have active access to that workspace.");
-    return { token: tokenFor(req.principal.userId,body.organizationId), organizationId: body.organizationId };
+    return { token: tokenFor(req.principal.userId,body.organizationId,result.rows[0].session_version), organizationId: body.organizationId };
   }
 
   @Post("accept-invite")
@@ -382,15 +473,15 @@ export class AuthController {
       if(!invite)throw new UnauthorizedException("This invitation is invalid, expired, or already used.");
       if(invite.email&&invite.email!==email)throw new UnauthorizedException("Sign in with the email address this invitation was sent to.");
       if(invite.phone_e164&&invite.phone_e164!==body.phoneE164)throw new UnauthorizedException("Use the phone number this invitation was sent to.");
-      let user=(await client.query<{id:string;password_hash:string}>("SELECT id,password_hash FROM core.users WHERE email=$1 FOR UPDATE",[email])).rows[0];
+      let user=(await client.query<{id:string;password_hash:string;session_version:number}>("SELECT id,password_hash,session_version FROM core.users WHERE email=$1 FOR UPDATE",[email])).rows[0];
       if(user){if(!(await verifyPassword(body.password!,user.password_hash)))throw new UnauthorizedException("The password is incorrect for this existing account.");}
-      else user=(await client.query<{id:string;password_hash:string}>("INSERT INTO core.users(email,password_hash,phone_e164) VALUES($1,$2,$3) RETURNING id,password_hash",[email,newPasswordHash,invite.phone_e164||body.phoneE164||null])).rows[0];
+      else user=(await client.query<{id:string;password_hash:string;session_version:number}>("INSERT INTO core.users(email,password_hash,phone_e164) VALUES($1,$2,$3) RETURNING id,password_hash,session_version",[email,newPasswordHash,invite.phone_e164||body.phoneE164||null])).rows[0];
       await client.query("INSERT INTO core.memberships(organization_id,user_id,role,is_active) VALUES($1,$2,$3,true) ON CONFLICT(organization_id,user_id) DO UPDATE SET role=CASE WHEN core.memberships.role='owner' THEN 'owner' ELSE EXCLUDED.role END,is_active=true",[invite.organization_id,user.id,invite.role]);
       await client.query("UPDATE core.workspace_invites SET accepted_at=now(),accepted_by=$2 WHERE id=$1",[invite.id,user.id]);
       await client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,'user_invite_accepted','membership',$2,$3)",[invite.organization_id,user.id,JSON.stringify({role:invite.role,inviteId:invite.id})]);
-      return {userId:user.id,organizationId:invite.organization_id};
+      return {userId:user.id,organizationId:invite.organization_id,sessionVersion:user.session_version};
     });
-    return {...accepted,token:tokenFor(accepted.userId,accepted.organizationId)};
+    return {...accepted,token:tokenFor(accepted.userId,accepted.organizationId,accepted.sessionVersion)};
   }
 
   @Get("organization")

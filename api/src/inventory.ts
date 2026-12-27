@@ -14,6 +14,7 @@ import {
 import { AuthedRequest, AuthGuard } from "./auth";
 import { query, transaction } from "./db";
 import { recordStockMovement } from "./stock";
+import { loadPilotSampleData, removePilotSampleData } from "./sample-data-service";
 
 const validText = (value: unknown, max = 160): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= max;
@@ -343,76 +344,11 @@ export class InventoryController {
 
   @Post("inventory/sample-data")
   async loadSampleData(@Req() req: AuthedRequest) {
-    const org = req.principal.organizationId;
-    return transaction(async (client) => {
-      const workspace = await client.query<{ status: string; sample_data_loaded_at: Date | null }>(
-        `SELECT l.status,o.sample_data_loaded_at FROM core.organizations o
-         JOIN core.licenses l ON l.organization_id=o.id WHERE o.id=$1 FOR UPDATE OF o`,
-        [org],
-      );
-      if (!workspace.rowCount) throw new NotFoundException("Workspace not found");
-      if (workspace.rows[0].status !== "trial")
-        throw new ConflictException("Sample data is available only in trial workspaces.");
-      if (workspace.rows[0].sample_data_loaded_at)
-        return { loaded: false, message: "Sample products are already loaded." };
-      const samples = [
-        { sku: "DEMO-A4-500", name: "A4 Copy Paper (500 sheets)", category: "Office supplies", unit: "ream", sale: 45000, cost: 32000, reorder: 10, stock: 48, hsn: "480256", gst: 1800 },
-        { sku: "DEMO-INK-BLK", name: "Black Printer Ink", category: "Office supplies", unit: "pcs", sale: 125000, cost: 88000, reorder: 5, stock: 12, hsn: "321590", gst: 1800 },
-        { sku: "DEMO-BOX-M", name: "Shipping Box (Medium)", category: "Packaging", unit: "pcs", sale: 18000, cost: 11000, reorder: 20, stock: 75, hsn: "481910", gst: 1800 },
-      ];
-      for (const sample of samples) {
-        const collision = await client.query(
-          "SELECT id FROM inventory.products WHERE organization_id=$1 AND lower(sku)=lower($2)",
-          [org, sample.sku],
-        );
-        if (collision.rowCount)
-          throw new ConflictException(`Sample SKU ${sample.sku} already exists. Rename or remove that product, then load sample data.`);
-        const product = await client.query<{ id: string }>(
-          `INSERT INTO inventory.products(
-             organization_id,sku,name,category,hsn_code,gst_rate_bps,unit,sale_price_minor,
-             cost_price_minor,reorder_level,opening_stock,is_sample
-           ) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,true) RETURNING id`,
-          [org, sample.sku, sample.name, sample.category, sample.hsn, sample.gst, sample.unit, sample.sale, sample.cost, sample.reorder, sample.stock],
-        );
-        await recordStockMovement(client, {
-          organizationId: org,
-          branchId: req.principal.branchId,
-          productId: product.rows[0].id,
-          quantityDelta: sample.stock,
-          movementType: "opening",
-          reason: "SAMPLE DATA: opening stock",
-          userId: req.principal.userId,
-          referenceType: "sample_data",
-          referenceId: product.rows[0].id,
-        });
-      }
-      await client.query("UPDATE core.organizations SET sample_data_loaded_at=now() WHERE id=$1", [org]);
-      return { loaded: true, count: samples.length, message: "Sample products were added. They are marked as sample data and can be removed." };
-    });
+    return loadPilotSampleData(req);
   }
 
   @Post("inventory/sample-data/remove")
   async removeSampleData(@Req() req: AuthedRequest) {
-    const org = req.principal.organizationId;
-    return transaction(async (client) => {
-      const workspace = await client.query("SELECT sample_data_loaded_at FROM core.organizations WHERE id=$1 FOR UPDATE", [org]);
-      if (!workspace.rowCount) throw new NotFoundException("Workspace not found");
-      const samples = await client.query<{ id: string }>(
-        "SELECT id FROM inventory.products WHERE organization_id=$1 AND is_sample=true FOR UPDATE",
-        [org],
-      );
-      if (!samples.rowCount) return { removed: 0, message: "There are no removable sample products in this workspace." };
-      const ids = samples.rows.map((product) => product.id);
-      const linked = await client.query(
-        "SELECT 1 FROM finance.invoice_lines WHERE organization_id=$1 AND product_id=ANY($2::uuid[]) LIMIT 1",
-        [org, ids],
-      );
-      if (linked.rowCount)
-        throw new ConflictException("Sample products are used by an invoice. Cancel or remove that invoice before removing sample data.");
-      await client.query("DELETE FROM inventory.stock_movements WHERE organization_id=$1 AND product_id=ANY($2::uuid[])", [org, ids]);
-      await client.query("DELETE FROM inventory.products WHERE organization_id=$1 AND id=ANY($2::uuid[])", [org, ids]);
-      await client.query("UPDATE core.organizations SET sample_data_loaded_at=NULL WHERE id=$1", [org]);
-      return { removed: ids.length, message: "Unused sample products and their sample movements were removed." };
-    });
+    return removePilotSampleData(req);
   }
 }

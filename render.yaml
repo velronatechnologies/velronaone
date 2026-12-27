@@ -16,3 +16,32 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: EMAIL_PROVIDER_URL
+        value: https://api.resend.com/emails
+      - key: EMAIL_PROVIDER_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: PUBLIC_APP_URL
+        value: https://velronaone.velrona.com
+  - type: cron
+    name: velronaone-database-backup
+    runtime: docker
+    plan: starter
+    rootDir: api
+    dockerfilePath: ./backup.Dockerfile
+    dockerContext: .
+    schedule: "30 21 * * *"
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: BACKUP_S3_BUCKET
+        sync: false
+      - key: BACKUP_S3_PREFIX
+        value: velrona-one/database
+      - key: AWS_REGION
+        sync: false
+      - key: AWS_ACCESS_KEY_ID
+        sync: false
+      - key: AWS_SECRET_ACCESS_KEY
+        sync: false

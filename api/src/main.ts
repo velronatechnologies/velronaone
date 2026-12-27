@@ -7,6 +7,7 @@ import { AuthController, AuthGuard } from "./auth";
 import { FinanceController, PublicInvoiceController } from "./finance";
 import { InventoryController } from "./inventory";
 import { PlatformStatusController } from "./platform-status";
+import { DemoRequestsController } from "./demo-requests";
 import { ProcurementController } from "./procurement";
 import { ReceivablesController } from "./receivables";
 import { ImportsController } from "./imports";
@@ -61,6 +62,7 @@ class HealthController {
     WhatsAppStatusController,
     PlatformOrganizationController,
     PlatformStatusController,
+    DemoRequestsController,
   ],
   providers: [AuthGuard],
 })

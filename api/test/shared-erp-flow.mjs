@@ -146,10 +146,18 @@ console.log('PASS 7: A second workspace cannot list or open the first workspace 
 
 const samples = await request('/inventory/sample-data', 'POST', {}, other.data.token);
 assert.equal(samples.status, 201, JSON.stringify(samples.data));
-assert.equal(samples.data.count, 3);
+assert.equal(samples.data.count, 20);
+assert.equal(samples.data.entities.customers, 5);
+assert.equal(samples.data.entities.suppliers, 3);
+assert.equal(samples.data.entities.invoices, 5);
+assert.equal(samples.data.entities.purchases, 3);
+assert.equal(samples.data.entities.expenses, 3);
 const sampleProducts = await request('/inventory/products', 'GET', undefined, other.data.token);
-assert.equal(sampleProducts.data.filter((product) => product.is_sample).length, 3);
+assert.equal(sampleProducts.data.filter((product) => product.is_sample).length, 20);
 const removedSamples = await request('/inventory/sample-data/remove', 'POST', {}, other.data.token);
 assert.equal(removedSamples.status, 201, JSON.stringify(removedSamples.data));
-assert.equal(removedSamples.data.removed, 3);
-console.log('PASS extra: Trial sample products are visibly marked and safely removable.');
+assert.equal(removedSamples.data.removedProducts, 20);
+const afterSampleRemoval = await request('/inventory/products', 'GET', undefined, other.data.token);
+assert.equal(afterSampleRemoval.data.filter((product) => product.is_sample).length, 0);
+assert.equal((await request('/finance/invoices', 'GET', undefined, other.data.token)).data.length, 0);
+console.log('PASS extra: Trial demo data (products, ledgers and financial records) is visibly marked and removable.');
