@@ -25,14 +25,16 @@ export default function CheckoutPage() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
+  const [selectionReady, setSelectionReady] = useState(false);
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const requestedPlan = params.get("plan");
     if (["starter", "growth", "multi_branch"].includes(requestedPlan || "")) setPlan(requestedPlan as Plan);
     setCycle(params.get("cycle") === "monthly" ? "monthly" : "annual");
     setSignedIn(Boolean(localStorage.getItem("velrona_token")));
+    setSelectionReady(true);
   }, []);
-  useEffect(() => { if (!signedIn) return; api<Quote>("/billing/quote", "POST", { plan, cycle }).then(setQuote).catch(error => setMessage(error.message)); }, [signedIn, plan, cycle]);
+  useEffect(() => { if (!selectionReady || !signedIn) return; api<Quote>("/billing/quote", "POST", { plan, cycle }).then(setQuote).catch(error => setMessage(error.message)); }, [selectionReady, signedIn, plan, cycle]);
   const loginHref = useMemo(() => `/?billingPlan=${plan}&cycle=${cycle}`, [plan, cycle]);
   async function startCheckout() {
     setBusy(true); setMessage("");
@@ -46,7 +48,12 @@ export default function CheckoutPage() {
       if (created.alreadyActive) { setMessage(created.message || "This plan is already active."); return; }
       if (!created.keyId || !created.subscriptionId) throw new Error("Razorpay did not return a checkout subscription.");
       const checkout = new window.Razorpay({ key: created.keyId, subscription_id: created.subscriptionId, name: "Velrona One", description: `${plan.replace("_", " ")} workspace subscription`, prefill: {}, theme: { color: "#246bdb" }, handler: async (response: Record<string, string>) => {
-        try { await api("/billing/verify", "POST", response); location.assign("/billing?paid=1"); } catch (error) { setMessage(error instanceof Error ? error.message : "Payment verification failed."); }
+        const verification = { razorpay_payment_id: response.razorpay_payment_id, razorpay_subscription_id: response.razorpay_subscription_id, razorpay_signature: response.razorpay_signature };
+        try {
+          if (!verification.razorpay_payment_id || !verification.razorpay_subscription_id || !verification.razorpay_signature) throw new Error("Razorpay did not return all subscription verification fields.");
+          await api("/billing/verify", "POST", verification);
+          location.assign("/billing?paid=1");
+        } catch (error) { setMessage(error instanceof Error ? error.message : "Payment verification failed."); }
       }, modal: { ondismiss: () => setBusy(false) } });
       checkout.open();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Checkout could not start."); }
