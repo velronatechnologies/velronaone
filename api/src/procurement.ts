@@ -18,6 +18,7 @@ import { AuthedRequest, AuthGuard } from "./auth";
 import { query, transaction } from "./db";
 import { calculateGstInvoice, GstLineInput } from "./gst";
 import { currentStock, recordStockMovement } from "./stock";
+import { branchScope } from "./branch-scope";
 
 type PurchaseLineInput = {
   productId?: string;
@@ -617,7 +618,7 @@ export class ProcurementController {
         (COALESCE((SELECT SUM(total_minor) FROM finance.purchases WHERE organization_id=$1 AND status IN ('confirmed','posted') AND purchase_date>=date_trunc('month',current_date) AND ($2::uuid IS NULL OR branch_id=$2)),0)-COALESCE((SELECT SUM(total_minor) FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' AND created_at>=date_trunc('month',current_date) AND ($2::uuid IS NULL OR branch_id=$2)),0))::text AS purchases_this_month_minor,
         COALESCE((SELECT SUM(x.total_minor-COALESCE(a.allocated,0)-COALESCE(d.returned,0)) FROM finance.purchases x LEFT JOIN
           (SELECT purchase_id,SUM(amount_minor) allocated FROM finance.supplier_payment_allocations WHERE organization_id=$1 GROUP BY purchase_id)a ON a.purchase_id=x.id
-          LEFT JOIN (SELECT purchase_id,SUM(total_minor) returned FROM finance.debit_notes WHERE organization_id=$1 AND status='issued' GROUP BY purchase_id)d ON d.purchase_id=x.id
+          LEFT JOIN (SELECT purchase_id,SUM(total_minor) returned FROM finance.debit_notes dn WHERE dn.organization_id=$1 AND dn.status='issued' AND ${branchScope(req,"dn",2)} GROUP BY purchase_id)d ON d.purchase_id=x.id
           WHERE x.organization_id=$1 AND x.status IN ('confirmed','posted') AND ($2::uuid IS NULL OR x.branch_id=$2) AND x.due_date BETWEEN current_date AND current_date+7),0)::text AS due_this_week_minor`,
       [req.principal.organizationId,req.principal.branchId],
     )).rows[0];

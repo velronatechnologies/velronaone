@@ -102,7 +102,10 @@ export class BranchesController {
   async report(@Req() req:AuthedRequest,@Query("from") from?:string,@Query("to") to?:string,@Query("branchId") branchId?:string){
     const today=new Date().toISOString().slice(0,10),start=from||`${today.slice(0,7)}-01`,end=to||today;
     if(!date(start)||!date(end)||start>end)throw new BadRequestException("Choose a valid report date range.");
-    const target=branchId?branchId:(req.principal.allBranches?"all":req.principal.branchId);
+    if(branchId==="all"&&!req.principal.allBranches)throw new ForbiddenException("All-branch reporting is not enabled for this user.");
+    if(branchId&&branchId!=="all"&&!uuid(branchId))throw new BadRequestException("Choose a valid branch filter.");
+    if(!req.principal.allBranches&&branchId&&branchId!==req.principal.branchId)throw new ForbiddenException("Choose the branch currently selected in your workspace.");
+    const target=req.principal.allBranches?(branchId||"all"):req.principal.branchId;
     if(target!=="all"&&target){canUse(req,target);}
     if(target==="all"&&!req.principal.branchAccessIds.length)throw new ForbiddenException("No branches are assigned.");
     const ids=target==="all"?req.principal.branchAccessIds:[target];
@@ -122,10 +125,13 @@ export class BranchesController {
 
   @Get("branches/transfers")
   async transfers(@Req() req:AuthedRequest,@Query("status") status?:string){
+    const selected=req.principal.allBranches?null:req.principal.branchId;
     return (await query(`SELECT t.id,t.number,t.status,t.transfer_date,t.notes,t.transport_reference,t.from_branch_id,t.to_branch_id,fb.name from_branch,tb.name to_branch,t.created_at,
       (SELECT COALESCE(SUM(l.quantity_dispatched-l.quantity_received-l.quantity_shortage),0)::int FROM inventory.stock_transfer_lines l WHERE l.organization_id=t.organization_id AND l.transfer_id=t.id) in_transit_quantity
       FROM inventory.stock_transfers t JOIN core.branches fb ON fb.organization_id=t.organization_id AND fb.id=t.from_branch_id JOIN core.branches tb ON tb.organization_id=t.organization_id AND tb.id=t.to_branch_id
-      WHERE t.organization_id=$1 AND (t.from_branch_id=ANY($2::uuid[]) AND t.to_branch_id=ANY($2::uuid[])) AND ($3::text IS NULL OR t.status=$3) ORDER BY t.created_at DESC LIMIT 500`,[org(req),req.principal.branchAccessIds,status||null])).rows;
+      WHERE t.organization_id=$1 AND t.from_branch_id=ANY($2::uuid[]) AND t.to_branch_id=ANY($2::uuid[])
+        AND ($3::text IS NULL OR t.status=$3) AND ($4::uuid IS NULL OR t.from_branch_id=$4 OR t.to_branch_id=$4)
+      ORDER BY t.created_at DESC LIMIT 500`,[org(req),req.principal.branchAccessIds,status||null,selected])).rows;
   }
 
   @Get("branches/transfers/:id")

@@ -9,6 +9,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "db:migrate": "ts-node --transpile-only src/migrate.ts",
     "test:integration": "node test/finance-flow.mjs",
+    "test:branch-scope": "node test/branch-scope-flow.mjs",
+    "test:artifact-output": "node test/artifact-output-flow.mjs",
     "test:shared-erp": "node test/shared-erp-flow.mjs",
     "test:gst": "node test/gst-flow.mjs",
     "test:purchases": "node test/purchase-flow.mjs",

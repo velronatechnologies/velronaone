@@ -349,11 +349,11 @@ export class FinanceController {
         if (!control.rowCount) throw new BadRequestException("Customer not found in this workspace.");
         const customer = control.rows[0];
         const credit = await client.query<{balance:string;overdue_90:boolean}>(
-          `SELECT (COALESCE(SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE(c.credited,0),0)),0)+$3::bigint)::text balance,
+          `SELECT (COALESCE(SUM(GREATEST(i.total_minor-i.paid_minor-COALESCE(c.credited,0),0)),0)+$3::bigint*CASE WHEN $4::uuid IS NULL OR $4::uuid=(SELECT id FROM core.branches WHERE organization_id=$1 AND is_default) THEN 1 ELSE 0 END)::text balance,
              COALESCE(bool_or(i.due_at<=current_date-90 AND i.total_minor>i.paid_minor+COALESCE(c.credited,0)),false) overdue_90
-           FROM finance.invoices i LEFT JOIN(SELECT invoice_id,SUM(total_minor)credited FROM finance.credit_notes WHERE organization_id=$1 AND status='issued' GROUP BY invoice_id)c ON c.invoice_id=i.id
-           WHERE i.organization_id=$1 AND i.customer_id=$2 AND i.status IN('issued','paid')`,
-          [org, body.customerId, Number((await client.query<{opening:string}>("SELECT opening_balance_minor::text opening FROM core.parties WHERE organization_id=$1 AND id=$2",[org,body.customerId])).rows[0]?.opening || 0)],
+           FROM finance.invoices i LEFT JOIN(SELECT invoice_id,SUM(total_minor)credited FROM finance.credit_notes cn WHERE cn.organization_id=$1 AND cn.status='issued' AND ${branchScope(req,"cn",4)} GROUP BY invoice_id)c ON c.invoice_id=i.id
+           WHERE i.organization_id=$1 AND i.customer_id=$2 AND i.status IN('issued','paid') AND ${branchScope(req,"i",4)}`,
+          [org, body.customerId, Number((await client.query<{opening:string}>("SELECT opening_balance_minor::text opening FROM core.parties WHERE organization_id=$1 AND id=$2",[org,body.customerId])).rows[0]?.opening || 0),req.principal.branchId],
         );
         const dueAt = body.dueAt || new Date(Date.now() + Number(customer.credit_days) * 86400000).toISOString().slice(0,10);
         const totals = await calculateInvoiceForWorkspace(

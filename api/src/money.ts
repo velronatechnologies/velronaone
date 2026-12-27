@@ -410,6 +410,8 @@ export class MoneyController {
     @Query("to") to?: string,
   ) {
     if (!uuid(id)) throw new BadRequestException("Account ID is invalid.");
+    const account = await query("SELECT id FROM finance.money_accounts WHERE organization_id=$1 AND id=$2 AND ($3::uuid IS NULL OR branch_id=$3)", [org(req), id, req.principal.branchId]);
+    if (!account.rowCount) throw new NotFoundException("Money account not found in this workspace or branch.");
     return this.dayBook(req, from, to, id);
   }
 

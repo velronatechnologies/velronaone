@@ -94,6 +94,12 @@ CREATE TRIGGER branches_grant_admin_access AFTER INSERT ON core.branches FOR EAC
 
 -- Add location identifiers to every location-bearing record. Keep columns
 -- nullable while adding/backfilling them, then enforce the invariant.
+-- The legacy expense sync trigger rewrites its money movement on UPDATE. During
+-- this backfill that would attempt an INSERT without the newly required
+-- branch_id (even though ON CONFLICT would find the existing movement). The
+-- movement rows are backfilled independently below, so pause the sync trigger
+-- only for the additive branch assignment and restore it immediately after.
+ALTER TABLE finance.expenses DISABLE TRIGGER expenses_sync_money_movement;
 DO $$
 DECLARE table_name text;
 BEGIN
@@ -165,6 +171,7 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+ALTER TABLE finance.expenses ENABLE TRIGGER expenses_sync_money_movement;
 
 -- Existing default money accounts and source rows are all kept under Main.
 -- Split default accounts by branch while preserving every existing account and

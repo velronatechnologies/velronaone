@@ -199,7 +199,7 @@ export class AuthGuard implements CanActivate {
         );
         const row = match.rows[0];
         const allowed = row && (table === "inventory.stock_transfers"
-          ? [row.from_branch_id,row.to_branch_id].every((id)=>req.principal.branchAccessIds.includes(id!)) && req.principal.branchAccessIds.includes(req.principal.branchId!)
+          ? [row.from_branch_id,row.to_branch_id].every((id)=>req.principal.branchAccessIds.includes(id!)) && (req.principal.allBranches || row.from_branch_id===req.principal.branchId || row.to_branch_id===req.principal.branchId)
           : req.principal.branchAccessIds.includes(row.branch_id!) && row.branch_id===req.principal.branchId);
         if (row && !allowed) throw new ForbiddenException("You do not have access to this branch’s record.");
       }
