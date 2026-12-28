@@ -82,6 +82,11 @@ async function request(path, method = "GET", body, token, headers = {}) {
 async function wait() { for (let i=0;i<80;i++) { try { if ((await fetch(`${base}/health`)).ok) return; } catch {} await new Promise(resolve=>setTimeout(resolve,250)); } throw new Error("Disposable subscription API did not start."); }
 try {
   await wait();
+  const healthResponse = await fetch(`${base}/health`);
+  assert.equal(healthResponse.status, 200);
+  assert.equal(healthResponse.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(healthResponse.headers.get("x-frame-options"), "DENY");
+  assert.equal(healthResponse.headers.get("referrer-policy"), "strict-origin-when-cross-origin");
   const id = randomUUID();
   const ownerEmail = `owner-${id}@example.test`;
   const workspaceBillingEmail = `billing-${id}@example.test`;

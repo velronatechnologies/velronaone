@@ -1,23 +1,28 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
 
 // Uses public registration/invitation and runs only against API_URL's isolated QA DB.
 const base=process.env.API_URL||'http://127.0.0.1:32231';
 async function request(path,method='GET',body,token,branch){const response=await fetch(base+path,{method,headers:{...(body?{'content-type':'application/json'}:{}),...(token?{authorization:`Bearer ${token}`}:{ }),...(branch?{'x-branch-id':branch}:{})},body:body?JSON.stringify(body):undefined});let data;try{data=await response.json()}catch{data={}}return{status:response.status,data};}
 const code=randomUUID().slice(0,8).toUpperCase();
+const dateOffset=(days)=>{const date=new Date();date.setUTCDate(date.getUTCDate()+days);return date.toISOString().slice(0,10);};
 const registered=await request('/auth/register','POST',{organizationName:`Branch QA ${code}`,email:`branch-owner-${code}@example.test`,password:'test-password-123456',gstNotRegistered:true,countryCode:'IN',addressLine1:'1 QA Road',city:'Chennai',state:'Tamil Nadu',postalCode:'600001'});
 assert.equal(registered.status,201,JSON.stringify(registered.data));const owner=registered.data.token;
+const testDatabaseUrl=process.env.TEST_DATABASE_URL||process.env.DATABASE_URL;
+if(!testDatabaseUrl||!/(127\.0\.0\.1|localhost)/.test(testDatabaseUrl))throw new Error('Branch-scope integration test requires an explicit disposable localhost TEST_DATABASE_URL or DATABASE_URL.');
+const testDb=new Client({connectionString:testDatabaseUrl});await testDb.connect();await testDb.query("UPDATE core.subscriptions SET plan='multi_branch',status='active' WHERE organization_id=$1",[registered.data.organizationId]);await testDb.end();
 const branches=(await request('/branches','GET',undefined,owner)).data;const main=branches.find(x=>x.is_default);assert.ok(main,JSON.stringify(branches));
 const createdBranch=await request('/branches','POST',{name:'Branch B',code:`B${code}`,type:'shop',state:'Karnataka'},owner);assert.equal(createdBranch.status,201,JSON.stringify(createdBranch.data));const branchB=createdBranch.data;
 const customer=await request('/parties','POST',{kind:'customer',name:`Buyer ${code}`,state:'Tamil Nadu'},owner);assert.equal(customer.status,201,JSON.stringify(customer.data));
 const product=await request('/inventory/products','POST',{sku:`BR-${code}`,name:`Branch product ${code}`,unit:'pcs',salePriceMinor:10000,costPriceMinor:4000,openingStock:50,reorderLevel:2,gstRateBps:1800},owner);assert.equal(product.status,201,JSON.stringify(product.data));
 const stockedB=await request(`/inventory/products/${product.data.id}/movements`,'POST',{direction:'in',quantity:40,reason:'Branch scope QA stock'},owner,branchB.id);assert.equal(stockedB.status,201,JSON.stringify(stockedB.data));
 async function invoice(branch,number,price,dueAt){const draft=await request('/finance/invoices','POST',{customerId:customer.data.id,number,currency:'INR',dueAt,lines:[{productId:product.data.id,description:product.data.name,quantity:1,unitPriceMinor:price,gstRateBps:1800}]},owner,branch);assert.equal(draft.status,201,JSON.stringify(draft.data));const issued=await request(`/finance/invoices/${draft.data.id}/issue`,'POST',undefined,owner,branch);assert.equal(issued.status,201,JSON.stringify(issued.data));return draft.data;}
-const mainInvoice=await invoice(main.id,`MAIN-${code}`,10000,'2026-12-25'), bInvoice=await invoice(branchB.id,`BRANCHB-${code}`,25000,'2026-12-27');
+const mainInvoice=await invoice(main.id,`MAIN-${code}`,10000,dateOffset(-1)), bInvoice=await invoice(branchB.id,`BRANCHB-${code}`,25000,dateOffset(0));
 const supplier=await request('/parties','POST',{kind:'vendor',name:`Supplier ${code}`,state:'Tamil Nadu'},owner);assert.equal(supplier.status,201,JSON.stringify(supplier.data));
 async function purchase(branch,number,rate){const result=await request('/purchases','POST',{supplierId:supplier.data.id,number,purchaseDate:'2026-12-27',currency:'INR',discountMinor:0,lines:[{productId:product.data.id,quantity:2,unitPriceMinor:rate}]},owner,branch);assert.equal(result.status,201,JSON.stringify(result.data));return result.data;}
 const mainPurchase=await purchase(main.id,`POM-${code}`,5000),bPurchase=await purchase(branchB.id,`POB-${code}`,15000);
-for(const [branch,number,amount] of [[main.id,`RCM-${code}`,1000],[branchB.id,`RCB-${code}`,2000]]){const invoiceId=branch===main.id?mainInvoice.id:bInvoice.id;const receipt=await request('/finance/customer-receipts','POST',{customerId:customer.data.id,receiptNumber:number,amountMinor:amount,paymentMode:'cash',reference:number,receivedAt:'2026-12-27',allocations:[{invoiceId,amountMinor:amount}]},owner,branch);assert.equal(receipt.status,201,JSON.stringify(receipt.data));}
+for(const [branch,number,amount] of [[main.id,`RCM-${code}`,1000],[branchB.id,`RCB-${code}`,2000]]){const invoiceId=branch===main.id?mainInvoice.id:bInvoice.id;const receipt=await request('/finance/customer-receipts','POST',{customerId:customer.data.id,receiptNumber:number,amountMinor:amount,paymentMode:'cash',reference:number,receivedAt:dateOffset(0),allocations:[{invoiceId,amountMinor:amount}]},owner,branch);assert.equal(receipt.status,201,JSON.stringify(receipt.data));}
 for(const [branch,number,amount,purchaseId] of [[main.id,`SPM-${code}`,500,mainPurchase.id],[branchB.id,`SPB-${code}`,1500,bPurchase.id]]){const payment=await request('/supplier-payments','POST',{supplierId:supplier.data.id,purchaseId,amountMinor:amount,paymentMode:'upi',reference:number,paidAt:'2026-12-27'},owner,branch);assert.equal(payment.status,201,JSON.stringify(payment.data));}
 const sumMoney=(rows,key='total_minor')=>rows.reduce((sum,row)=>sum+Number(row[key]||0),0);
 async function dashboard(branch){const response=await request('/reports/owner-dashboard?from=2026-12-01&to=2027-01-01','GET',undefined,owner,branch);assert.equal(response.status,200,JSON.stringify(response.data));return response.data;}

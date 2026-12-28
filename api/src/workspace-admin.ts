@@ -9,7 +9,8 @@ const inviteRoles=roles.filter((role)=>role!=="owner");
 const validEmail=(email:string)=>email.length<=254&&/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
 const hashInvite=(token:string)=>createHash("sha256").update(token).digest("hex");
 const inviteWindows=new Map<string,{count:number;resetAt:number}>();
-function limitInvite(ip:string){const now=Date.now(),key=`workspace-invite:${ip}`,current=inviteWindows.get(key);if(!current||current.resetAt<=now){inviteWindows.set(key,{count:1,resetAt:now+60*60*1000});return;}if(++current.count>30)throw new HttpException("Too many invitations. Please try again later.",429);}
+let inviteRateLimitTouches=0;
+function limitInvite(ip:string){const now=Date.now();if(++inviteRateLimitTouches%256===0){for(const[candidate,entry]of inviteWindows)if(entry.resetAt<=now)inviteWindows.delete(candidate);}const key=`workspace-invite:${ip}`,current=inviteWindows.get(key);if(!current||current.resetAt<=now){inviteWindows.set(key,{count:1,resetAt:now+60*60*1000});return;}if(++current.count>30)throw new HttpException("Too many invitations. Please try again later.",429);}
 const canAdmin=(req:AuthedRequest)=>{if(!["owner","admin"].includes(req.principal.role))throw new ForbiddenException("Only workspace owners and admins can manage users.");};
 const audit=async(client:{query:(sql:string,values?:unknown[])=>Promise<unknown>},org:string,actor:string,action:string,id:string,details:Record<string,unknown>)=>client.query("INSERT INTO core.audit_log(organization_id,actor_user_id,action,entity_type,entity_id,details) VALUES($1,$2,$3,'membership',$4,$5)",[org,actor,action,id,JSON.stringify(details)]);
 

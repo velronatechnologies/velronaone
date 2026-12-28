@@ -79,7 +79,8 @@ ALTER TABLE inventory.stock_movements DROP CONSTRAINT IF EXISTS stock_movements_
 ALTER TABLE inventory.stock_movements ADD CONSTRAINT stock_movements_movement_type_check
   CHECK (movement_type IN ('opening','purchase','purchase_edit_adjustment','purchase_cancel_reversal',
     'stock_in','sale','invoice_cancel_reversal','invoice_edit_adjustment','damage','correction',
-    'return','received','removed'));
+    'manual_adjustment','return','received','removed','purchase_reversal',
+    'transfer_dispatch','transfer_receive','transfer_cancel'));
 
 CREATE INDEX IF NOT EXISTS purchases_org_date_status_idx
   ON finance.purchases(organization_id,purchase_date DESC,status);

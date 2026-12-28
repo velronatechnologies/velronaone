@@ -55,7 +55,9 @@ UPDATE inventory.stock_movements SET movement_type='correction' WHERE movement_t
 ALTER TABLE inventory.stock_movements
   ADD CONSTRAINT stock_movements_movement_type_check
   CHECK (movement_type IN ('opening','purchase','purchase_edit_adjustment','purchase_cancel_reversal',
-    'stock_in','sale','invoice_cancel_reversal','invoice_edit_adjustment','damage','correction','return','received','removed'));
+    'stock_in','sale','invoice_cancel_reversal','invoice_edit_adjustment','damage','correction',
+    'manual_adjustment','return','received','removed','purchase_reversal',
+    'transfer_dispatch','transfer_receive','transfer_cancel'));
 
 -- Backfill snapshots in the original ledger order only where they are absent.
 WITH ordered AS (

@@ -15,8 +15,18 @@ CREATE TABLE IF NOT EXISTS finance.money_accounts (
   UNIQUE (organization_id,id),
   UNIQUE (organization_id,code)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS money_accounts_one_default_per_type_idx
-  ON finance.money_accounts(organization_id,account_type) WHERE is_default;
+-- Before branches, each organization has one default per account type. After
+-- branch backfill the branch-scoped index from migration 016 owns this rule;
+-- avoid recreating an org-only index when replaying migrations on live data.
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema='finance' AND table_name='money_accounts' AND column_name='branch_id'
+  ) THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS money_accounts_one_default_per_type_idx
+      ON finance.money_accounts(organization_id,account_type) WHERE is_default;
+  END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS money_accounts_org_type_idx ON finance.money_accounts(organization_id,account_type,is_active);
 
 CREATE TABLE IF NOT EXISTS finance.money_movements (

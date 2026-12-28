@@ -22,6 +22,8 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      - key: SENTRY_DSN
+        sync: false
       - key: PUBLIC_APP_URL
         value: https://velronaone.velrona.com
   - type: cron
@@ -44,4 +46,6 @@ services:
       - key: AWS_ACCESS_KEY_ID
         sync: false
       - key: AWS_SECRET_ACCESS_KEY
+        sync: false
+      - key: BACKUP_ALERT_WEBHOOK
         sync: false

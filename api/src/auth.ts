@@ -37,8 +37,12 @@ function requireJwtSecret(): string {
 }
 const secret = requireJwtSecret();
 const rateWindows = new Map<string, { count: number; resetAt: number }>();
+let rateLimitTouches = 0;
 function rateLimit(key: string, max: number, windowMs: number) {
   const now = Date.now();
+  if (++rateLimitTouches % 256 === 0) {
+    for (const [candidate, entry] of rateWindows) if (entry.resetAt <= now) rateWindows.delete(candidate);
+  }
   const current = rateWindows.get(key);
   if (!current || current.resetAt <= now) {
     rateWindows.set(key, { count: 1, resetAt: now + windowMs });
@@ -371,6 +375,7 @@ export class AuthController {
         to: email!,
         subject: "Verify your Velrona One email",
         text: `Use this secure link within 24 hours to verify your Velrona One email: ${origin}/?verifyEmail=${encodeURIComponent(verificationToken)}`,
+        purpose: "verification",
       });
       return { userId: ids.userId, organizationId: ids.organizationId, token: tokenFor(ids.userId, ids.organizationId, ids.sessionVersion), emailVerified: false, emailVerificationEmailSent };
     } catch (error) {
@@ -426,6 +431,7 @@ export class AuthController {
           to: email,
           subject: "Reset your Velrona One password",
           text: `Use this secure link within 30 minutes to set a new Velrona One password: ${origin}/?resetPassword=${encodeURIComponent(resetToken)}`,
+          purpose: "password_reset",
         });
       }
     }
@@ -433,8 +439,8 @@ export class AuthController {
   }
 
   @Post("password-reset/complete")
-  async completePasswordReset(@Body() body: { token?: string; password?: string }) {
-    rateLimit("password-reset-complete", 20, 15 * 60 * 1000);
+  async completePasswordReset(@Req() req: Request, @Body() body: { token?: string; password?: string }) {
+    rateLimit(`password-reset-complete:${req.ip}`, 20, 15 * 60 * 1000);
     if (!body.token || body.token.length < 32 || !body.password || body.password.length < 12 || body.password.length > 256)
       throw new BadRequestException("Use a valid reset link and a password with at least 12 characters.");
     const passwordHash = await hashPassword(body.password);
@@ -477,7 +483,7 @@ export class AuthController {
       await client.query("INSERT INTO core.email_verification_tokens(user_id,token_hash,expires_at) VALUES($1,$2,now()+interval '24 hours')", [req.principal.userId, hashInvite(token)]);
     });
     const origin = (process.env.PUBLIC_APP_URL || process.env.APP_ORIGIN || "https://velronaone.velrona.com").replace(/\/$/, "");
-    const sent = await sendEmail({ to: user.rows[0].email, subject: "Verify your Velrona One email", text: `Use this secure link within 24 hours to verify your Velrona One email: ${origin}/?verifyEmail=${encodeURIComponent(token)}` });
+    const sent = await sendEmail({ to: user.rows[0].email, subject: "Verify your Velrona One email", text: `Use this secure link within 24 hours to verify your Velrona One email: ${origin}/?verifyEmail=${encodeURIComponent(token)}`, purpose: "verification" });
     return { sent, message: sent ? "Verification email sent." : "Email delivery is not configured. Ask your administrator to configure the email provider." };
   }
 
