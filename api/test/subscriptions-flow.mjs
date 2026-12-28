@@ -11,6 +11,7 @@ const testMismatchedPaymentId = `pay_mismatch_${randomUUID()}`;
 const testRefundedAuthorizationPaymentId = `pay_refunded_auth_${randomUUID()}`;
 const testFullRefundPaymentId = `pay_refunded_full_${randomUUID()}`;
 const testCustomerMismatchPaymentId = `pay_customer_mismatch_${randomUUID()}`;
+const testOwnerEmailPaymentId = `pay_owner_email_${randomUUID()}`;
 let testSubscriptionId = `sub_test_${randomUUID()}`;
 let subscriptionCreateCount = 0;
 let subscriptionRequestBody;
@@ -82,7 +83,9 @@ async function wait() { for (let i=0;i<80;i++) { try { if ((await fetch(`${base}
 try {
   await wait();
   const id = randomUUID();
-  const owner = await request("/auth/register", "POST", { organizationName: "Subscription TEST", email: `owner-${id}@example.test`, password: "subscription-test-password-123", gstNotRegistered: true, countryCode: "IN", addressLine1: "Test only", city: "Chennai", state: "Tamil Nadu", postalCode: "600001" });
+  const ownerEmail = `owner-${id}@example.test`;
+  const workspaceBillingEmail = `billing-${id}@example.test`;
+  const owner = await request("/auth/register", "POST", { organizationName: "Subscription TEST", email: ownerEmail, billingEmail: workspaceBillingEmail, password: "subscription-test-password-123", gstNotRegistered: true, countryCode: "IN", addressLine1: "Test only", city: "Chennai", state: "Tamil Nadu", postalCode: "600001" });
   assert.equal(owner.status, 201, JSON.stringify(owner.data));
   const token = owner.data.token;
   const other = await request("/auth/register", "POST", { organizationName: "Other Subscription TEST", email: `other-${id}@example.test`, password: "subscription-test-password-123", gstNotRegistered: true, countryCode: "IN", addressLine1: "Test only", city: "Ahmedabad", state: "Gujarat", postalCode: "380001" });
@@ -121,6 +124,7 @@ try {
   assert.match(serverLogs, /"httpStatus":400/); assert.match(serverLogs, /"operation":"subscription_create"/); assert.match(serverLogs, /"code":"BAD_REQUEST_ERROR"/); assert.match(serverLogs, /"field":"test_field"/); assert.match(serverLogs, /"source":"business"/); assert.match(serverLogs, /"step":"payment_initiation"/); assert.match(serverLogs, /\[redacted-email\]/); assert.doesNotMatch(serverLogs, /owner-private@example\.test/);
   const checkout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(checkout.status, 201, JSON.stringify(checkout.data)); assert.equal(checkout.data.subscriptionId, testSubscriptionId);
+  assert.equal(checkout.data.customerEmail, workspaceBillingEmail, "workspace billing email is the defined checkout email");
   assert.equal(createdCustomerEmails.length, 1, "first checkout creates one Razorpay customer");
   const storedCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscriptions WHERE organization_id=$1", [owner.data.organizationId]);
   assert.equal(storedCustomer.rows[0].razorpay_customer_id, checkout.data.customerId, "customer id is persisted even after a failed subscription attempt");
@@ -133,6 +137,10 @@ try {
   const currentSubscription = await db.query("SELECT razorpay_subscription_id FROM core.subscriptions WHERE organization_id=$1", [owner.data.organizationId]);
   assert.equal(currentSubscription.rows[0].razorpay_subscription_id, repeatedCheckout.data.subscriptionId, "the newest retry subscription is persisted before checkout returns");
   subscriptionCustomerIds.set(repeatedCheckout.data.subscriptionId, checkout.data.customerId);
+  assert.equal(subscriptionRequestBody.customer_id, undefined, "Razorpay Subscription Create schema does not accept customer_id");
+  assert.deepEqual(Object.keys(subscriptionRequestBody).sort(), ["customer_notify", "notes", "plan_id", "quantity", "start_at", "total_count"].sort(), "only documented subscription-create fields are sent");
+  assert.match(serverLogs, /"event":"razorpay_subscription_customer_attempt".*"customerIdPrefix":"cus_test".*"emailDomain":"example\.test"/);
+  assert.match(serverLogs, /"event":"razorpay_subscription_customer_create".*"attemptCustomerIdPrefix":"cus_test".*"customerIdIncludedInCreatePayload":false/);
 
   assert.equal(createdPlanBodies.at(-1)?.period, "yearly", "annual checkout creates a yearly Razorpay plan");
   assert.deepEqual(createdPlanBodies.at(-1), { period: "yearly", interval: 1, item: { name: "Velrona One starter annual", amount: 706584, currency: "INR", description: "Velrona One workspace subscription including GST" } });
@@ -156,6 +164,16 @@ try {
   const paid = await request("/billing/verify", "POST", { razorpay_payment_id: testPaymentId, razorpay_subscription_id: testSubscriptionId, razorpay_signature: paySignature, razorpay_key_id: "rzp_test_local_only" }, token);
   assert.equal(paid.status, 201, JSON.stringify(paid.data)); assert.equal(paid.data.verified, true);
   await resetTrialForCheckoutRetry();
+  const ownerEmailCustomer = { id: `cus_owner_email_${randomUUID()}`, email: ownerEmail };
+  razorpayCustomers.push(ownerEmailCustomer);
+  const ownerEmailCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
+  assert.equal(ownerEmailCheckout.status, 201); subscriptionCustomerIds.set(ownerEmailCheckout.data.subscriptionId, ownerEmailCustomer.id);
+  paymentFixtures.set(testOwnerEmailPaymentId, { status: "refunded", amount: 500 });
+  const ownerEmailAccepted = await request("/billing/verify", "POST", { razorpay_payment_id: testOwnerEmailPaymentId, razorpay_subscription_id: ownerEmailCheckout.data.subscriptionId, razorpay_signature: "0".repeat(64) }, token);
+  assert.equal(ownerEmailAccepted.status, 201, JSON.stringify(ownerEmailAccepted.data));
+  assert.match(serverLogs, /"customerEmailMatchSources":\["owner"\]/);
+  assert.match(serverLogs, /"ownerEmailDomain":"example\.test"/);
+  await resetTrialForCheckoutRetry();
   const refundedCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(refundedCheckout.status, 201); subscriptionCustomerIds.set(refundedCheckout.data.subscriptionId, refundedCheckout.data.customerId);
   paymentFixtures.set(testRefundedAuthorizationPaymentId, { status: "refunded", amount: 500 });
@@ -166,12 +184,14 @@ try {
   await resetTrialForCheckoutRetry();
   const staleCustomerId = `cus_stale_${randomUUID()}`;
   await db.query("UPDATE core.subscriptions SET razorpay_customer_id=$2 WHERE organization_id=$1", [owner.data.organizationId, staleCustomerId]);
+  razorpayCustomers.push({ id: staleCustomerId, email: `stale-${id}@example.test` });
   const repairedCustomer = { id: `cus_repaired_${randomUUID()}`, email: createdCustomerEmails[0] };
   razorpayCustomers.push(repairedCustomer);
   const staleCustomerCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
-  assert.equal(staleCustomerCheckout.status, 201); assert.equal(staleCustomerCheckout.data.customerId, staleCustomerId);
+  assert.equal(staleCustomerCheckout.status, 201); assert.equal(staleCustomerCheckout.data.customerEmail, workspaceBillingEmail);
+  assert.notEqual(staleCustomerCheckout.data.customerId, staleCustomerId, "checkout replaces a stored customer whose email does not match the defined billing email");
   const attemptCustomerBeforeVerify = await db.query("SELECT razorpay_customer_id FROM core.subscription_payments WHERE organization_id=$1 AND razorpay_subscription_id=$2", [owner.data.organizationId, staleCustomerCheckout.data.subscriptionId]);
-  assert.equal(attemptCustomerBeforeVerify.rows[0].razorpay_customer_id, staleCustomerId, "checkout attempt stores the exact customer id used for its subscription");
+  assert.equal(attemptCustomerBeforeVerify.rows[0].razorpay_customer_id, staleCustomerCheckout.data.customerId, "checkout attempt stores the exact resolved customer id used for its subscription");
   subscriptionCustomerIds.set(staleCustomerCheckout.data.subscriptionId, repairedCustomer.id);
   paymentFixtures.set(testCustomerMismatchPaymentId, { status: "refunded", amount: 500 });
   const staleCustomerAccepted = await request("/billing/verify", "POST", { razorpay_payment_id: testCustomerMismatchPaymentId, razorpay_subscription_id: staleCustomerCheckout.data.subscriptionId, razorpay_signature: "0".repeat(64), razorpay_key_id: "rzp_test_local_only" }, token);
@@ -180,7 +200,7 @@ try {
   const repairedAttemptCustomer = await db.query("SELECT razorpay_customer_id FROM core.subscription_payments WHERE organization_id=$1 AND razorpay_subscription_id=$2", [owner.data.organizationId, staleCustomerCheckout.data.subscriptionId]);
   assert.equal(repairedWorkspaceCustomer.rows[0].razorpay_customer_id, repairedCustomer.id, "same-email provider customer repairs stale workspace id");
   assert.equal(repairedAttemptCustomer.rows[0].razorpay_customer_id, repairedCustomer.id, "same-email provider customer repairs the attempt record id");
-  assert.match(serverLogs, /"event":"razorpay_subscription_customer_repaired".*"result":"same_workspace_billing_email"/);
+  assert.match(serverLogs, /"event":"razorpay_subscription_customer_repaired".*"result":"allowed_email_match".*"matchedEmailSources":\["workspace_billing","attempt"\]/);
   await resetTrialForCheckoutRetry();
   const fullRefundCheckout = await request("/billing/checkout", "POST", { plan: "starter", cycle: "annual" }, token);
   assert.equal(fullRefundCheckout.status, 201); subscriptionCustomerIds.set(fullRefundCheckout.data.subscriptionId, fullRefundCheckout.data.customerId);

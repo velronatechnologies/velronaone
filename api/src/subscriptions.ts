@@ -51,6 +51,11 @@ async function razorpay(path: string, init: RequestInit = {}) {
 type RazorpayCustomer = { id: string; email?: string | null; contact?: string | null };
 const normalizedEmail = (value?: string | null) => value?.trim().toLowerCase() || "";
 const normalizedContact = (value?: string | null) => value?.replace(/\D/g, "") || "";
+const emailDomain = (value?: string | null) => normalizedEmail(value).split("@")[1] || "missing";
+
+async function getRazorpayCustomer(id: string): Promise<RazorpayCustomer> {
+  return await razorpay(`/customers/${encodeURIComponent(id)}`) as RazorpayCustomer;
+}
 
 async function findExistingRazorpayCustomer(email: string, contact?: string | null): Promise<RazorpayCustomer | undefined> {
   const wantedEmail = normalizedEmail(email);
@@ -168,23 +173,37 @@ export class SubscriptionController {
     }
     const org = (await query<{ name: string; trade_name: string | null; billing_email: string | null; phone_e164: string | null }>("SELECT name,trade_name,billing_email,phone_e164 FROM core.organizations WHERE id=$1", [req.principal.organizationId])).rows[0];
     const user = (await query<{ email: string }>("SELECT email FROM core.users WHERE id=$1", [req.principal.userId])).rows[0];
+    const definedCustomerEmail = normalizedEmail(org.billing_email) || normalizedEmail(user.email);
+    if (!definedCustomerEmail) throw new BadRequestException("Set a workspace billing email or owner email before starting checkout.");
     let customer: RazorpayCustomer;
     let plan: any;
     let subscription: any;
     const period = body.cycle === "annual" ? "yearly" : "monthly";
     try {
-      customer = current?.razorpay_customer_id
-        ? { id: current.razorpay_customer_id }
-        : await resolveRazorpayCustomer(org.billing_email || user.email, org.trade_name || org.name, org.phone_e164);
+      let storedCustomer: RazorpayCustomer | undefined;
+      if (current?.razorpay_customer_id) {
+        try {
+          const existing = await getRazorpayCustomer(current.razorpay_customer_id);
+          if (normalizedEmail(existing.email) === definedCustomerEmail) storedCustomer = existing;
+          else this.logger.warn(JSON.stringify({ event: "razorpay_checkout_customer_stale", customerIdPrefix: current.razorpay_customer_id.slice(0, 8), storedEmailDomain: emailDomain(existing.email), expectedEmailDomain: emailDomain(definedCustomerEmail) }));
+        } catch (error) {
+          if (!(error instanceof RazorpayApiError) || error.statusCode !== 404) throw error;
+        }
+      }
+      customer = storedCustomer || await resolveRazorpayCustomer(definedCustomerEmail, org.trade_name || org.name, org.phone_e164);
       // Persist as soon as the customer is known. If plan/subscription creation later
       // fails, a retry reuses this id instead of issuing another create-customer call.
-      if (!current?.razorpay_customer_id) {
+      if (current?.razorpay_customer_id !== customer.id) {
         await query("UPDATE core.subscriptions SET razorpay_customer_id=$2,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customer.id]);
       }
+      this.logger.log(JSON.stringify({ event: "razorpay_subscription_customer_attempt", customerIdPrefix: customer.id.slice(0, 8), emailDomain: emailDomain(definedCustomerEmail), matchedDefinedEmail: normalizedEmail(customer.email) === definedCustomerEmail, reusedWorkspaceCustomer: current?.razorpay_customer_id === customer.id }));
       plan = await razorpay("/plans", { method: "POST", body: JSON.stringify({ period, interval: 1, item: { name: `Velrona One ${body.plan} ${body.cycle}`, amount: quote.totalPaise, currency: "INR", description: "Velrona One workspace subscription including GST" } }) });
       this.logger.log(JSON.stringify({ event: "razorpay_plan_created", plan: body.plan, cycle: body.cycle, quoteTotalPaise: quote.totalPaise, razorpayPeriod: period }));
       const startsAfterTrial = current?.status === "trialing" && current.trial_ends_at && current.trial_ends_at > new Date();
-      subscription = await razorpay("/subscriptions", { method: "POST", body: JSON.stringify({ plan_id: plan.id, total_count: body.cycle === "annual" ? 10 : 120, quantity: 1, customer_notify: true, ...(startsAfterTrial ? { start_at: Math.floor(current.trial_ends_at!.getTime() / 1000) } : {}), notes: { organization_id: req.principal.organizationId, plan: body.plan, billing_cycle: body.cycle } }) });
+      const subscriptionPayload = { plan_id: plan.id, total_count: body.cycle === "annual" ? 10 : 120, quantity: 1, customer_notify: true, ...(startsAfterTrial ? { start_at: Math.floor(current.trial_ends_at!.getTime() / 1000) } : {}), notes: { organization_id: req.principal.organizationId, plan: body.plan, billing_cycle: body.cycle } };
+      subscription = await razorpay("/subscriptions", { method: "POST", body: JSON.stringify(subscriptionPayload) });
+      const returnedSubscriptionCustomerId = typeof subscription?.customer_id === "string" ? subscription.customer_id : "";
+      this.logger.log(JSON.stringify({ event: "razorpay_subscription_customer_create", attemptCustomerIdPrefix: customer.id.slice(0, 8), subscriptionCustomerIdPrefix: returnedSubscriptionCustomerId ? returnedSubscriptionCustomerId.slice(0, 8) : "not_assigned_by_create_api", emailDomain: emailDomain(definedCustomerEmail), customerIdMatchesAttempt: returnedSubscriptionCustomerId ? returnedSubscriptionCustomerId === customer.id : null, customerIdIncludedInCreatePayload: Object.prototype.hasOwnProperty.call(subscriptionPayload, "customer_id"), payloadFields: Object.keys(subscriptionPayload) }));
     } catch (error) {
       const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
       const providerError = error instanceof RazorpayApiError ? { httpStatus: error.statusCode, operation: error.operation, ...error.details } : undefined;
@@ -196,7 +215,7 @@ export class SubscriptionController {
       await client.query("UPDATE core.subscriptions SET razorpay_customer_id=$2,razorpay_subscription_id=$3,razorpay_plan_id=$4,updated_at=now() WHERE organization_id=$1", [req.principal.organizationId, customer.id, subscription.id, plan.id]);
       await client.query("INSERT INTO core.subscription_payments(organization_id,plan,billing_cycle,status,taxable_paise,cgst_paise,sgst_paise,igst_paise,total_paise,razorpay_customer_id,razorpay_subscription_id,receipt_number) VALUES($1,$2,$3,'created',$4,$5,$6,$7,$8,$9,$10,$11)", [req.principal.organizationId, body.plan, body.cycle, quote.taxablePaise, quote.cgstPaise, quote.sgstPaise, quote.igstPaise, quote.totalPaise, customer.id, subscription.id, receiptNumber]);
     });
-    return { configured: true, keyId: envValue("RAZORPAY_KEY_ID"), subscriptionId: subscription.id, customerId: customer.id, receipt: receiptNumber, quote };
+    return { configured: true, keyId: envValue("RAZORPAY_KEY_ID"), subscriptionId: subscription.id, customerId: customer.id, customerEmail: definedCustomerEmail, receipt: receiptNumber, quote };
   }
 
   @Post("verify")
@@ -210,11 +229,11 @@ export class SubscriptionController {
     }
     // Razorpay's current Subscriptions integration guide says to use the subscription_id
     // stored by our server, not the razorpay_subscription_id echoed by Checkout.
-    const local = (await query<{ current_subscription_id: string | null; stored_subscription_id: string; razorpay_plan_id: string | null; attempt_customer_id: string | null; billing_email: string | null; trial_ends_at: Date | null; payment_id: string; plan: Plan; billing_cycle: Cycle; total_paise: string; receipt_number: string }>(
-      `SELECT s.razorpay_subscription_id AS current_subscription_id,s.razorpay_plan_id,p.razorpay_customer_id AS attempt_customer_id,o.billing_email,s.trial_ends_at,p.razorpay_subscription_id AS stored_subscription_id,p.id AS payment_id,p.plan,p.billing_cycle,p.total_paise,p.receipt_number
-       FROM core.subscriptions s JOIN core.subscription_payments p ON p.organization_id=s.organization_id JOIN core.organizations o ON o.id=s.organization_id
-       WHERE s.organization_id=$1 AND p.razorpay_subscription_id=$2
-       ORDER BY p.created_at DESC LIMIT 1`, [req.principal.organizationId, subscriptionId],
+    const local = (await query<{ current_subscription_id: string | null; stored_subscription_id: string; razorpay_plan_id: string | null; attempt_customer_id: string | null; billing_email: string | null; owner_email: string | null; trial_ends_at: Date | null; payment_id: string; plan: Plan; billing_cycle: Cycle; total_paise: string; receipt_number: string }>(
+      `SELECT s.razorpay_subscription_id AS current_subscription_id,s.razorpay_plan_id,p.razorpay_customer_id AS attempt_customer_id,o.billing_email,u.email AS owner_email,s.trial_ends_at,p.razorpay_subscription_id AS stored_subscription_id,p.id AS payment_id,p.plan,p.billing_cycle,p.total_paise,p.receipt_number
+       FROM core.subscriptions s JOIN core.subscription_payments p ON p.organization_id=s.organization_id JOIN core.organizations o ON o.id=s.organization_id JOIN core.users u ON u.id=$2
+       WHERE s.organization_id=$1 AND p.razorpay_subscription_id=$3
+       ORDER BY p.created_at DESC LIMIT 1`, [req.principal.organizationId, req.principal.userId, subscriptionId],
     )).rows[0];
     if (!local) {
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_result", result: "failed", reason: "subscription_workspace_or_payment_record_mismatch", paymentIdPrefix: paymentId.slice(0, 8), callbackSubscriptionIdPrefix: subscriptionId.slice(0, 8), signatureLength: signature.length, keyIdPrefix: envValue("RAZORPAY_KEY_ID")?.startsWith("rzp_test_") ? "rzp_test" : envValue("RAZORPAY_KEY_ID")?.startsWith("rzp_live_") ? "rzp_live" : "other", keySecretLength: keySecret.length }));
@@ -280,31 +299,45 @@ export class SubscriptionController {
       // Razorpay may refund its ₹5 setup mandate immediately and omit subscription_id
       // from that payment. The latest server-stored subscription and customer are the
       // authority; the recurring plan must still exactly match this checkout.
-      let customerMatches = Boolean(local.attempt_customer_id) && providerCustomerId === local.attempt_customer_id;
-      let customerEmailMatchesWorkspace = false;
-      const customerRepairNeeded = Boolean(providerCustomerId) && providerCustomerId !== local.attempt_customer_id;
-      if (!customerMatches && providerCustomerId && local.billing_email?.trim()) {
-        try {
-          const providerCustomer = await razorpay(`/customers/${encodeURIComponent(providerCustomerId)}`);
-          const providerEmail = typeof providerCustomer?.email === "string" ? providerCustomer.email.trim().toLowerCase() : "";
-          customerEmailMatchesWorkspace = Boolean(providerEmail) && providerEmail === local.billing_email.trim().toLowerCase();
-          customerMatches = customerEmailMatchesWorkspace;
-        } catch (error) {
+      const customerMatchesAttempt = Boolean(local.attempt_customer_id) && providerCustomerId === local.attempt_customer_id;
+      let providerCustomerEmail = "";
+      let attemptCustomerEmail = "";
+      if (providerCustomerId && !customerMatchesAttempt) {
+        try { providerCustomerEmail = normalizedEmail((await getRazorpayCustomer(providerCustomerId)).email); }
+        catch (error) {
           const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
           const providerError = error instanceof RazorpayApiError ? { httpStatus: error.statusCode, operation: error.operation, ...error.details } : undefined;
-          this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_customer_lookup", result: "failed", reason, providerError }));
+          this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_customer_lookup", result: "provider_customer_failed", reason, providerError }));
         }
       }
+      if (local.attempt_customer_id && providerCustomerId !== local.attempt_customer_id) {
+        try { attemptCustomerEmail = normalizedEmail((await getRazorpayCustomer(local.attempt_customer_id)).email); }
+        catch (error) {
+          if (!(error instanceof RazorpayApiError) || error.statusCode !== 404) {
+            const reason = error instanceof RazorpayApiError ? `razorpay_http_${error.statusCode}` : "network_or_provider_error";
+            this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_customer_lookup", result: "attempt_customer_failed", reason }));
+          }
+        }
+      }
+      const emailCandidates = [
+        ["workspace_billing", normalizedEmail(local.billing_email)],
+        ["owner", normalizedEmail(local.owner_email)],
+        ["attempt", attemptCustomerEmail],
+      ] as const;
+      const emailMatchSources = providerCustomerEmail ? emailCandidates.filter(([, candidate]) => candidate && candidate === providerCustomerEmail).map(([source]) => source) : [];
+      let customerMatches = customerMatchesAttempt || emailMatchSources.length > 0;
+      const customerEmailMatchesWorkspace = emailMatchSources.includes("workspace_billing");
+      const customerRepairNeeded = Boolean(providerCustomerId) && providerCustomerId !== local.attempt_customer_id;
       if (customerMatches && providerCustomerId) verifiedProviderCustomerId = providerCustomerId;
       const paymentAmountMatches = mandateAuthorization || fullChargeCaptured;
-      this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_fallback_details", paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionIdPrefix: typeof providerSubscription?.id === "string" ? providerSubscription.id.slice(0, 8) : "missing", customerMatchesAttempt: Boolean(local.attempt_customer_id) && providerCustomerId === local.attempt_customer_id, customerEmailMatchesWorkspace, customerRepairNeeded, fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "missing", expectedPlanCycle: local.billing_cycle, expectedPlanPeriod: expectedPeriod, planMatches, subscriptionMatches, customerMatches, paymentAmountMatches }));
+      this.logger.log(JSON.stringify({ event: "razorpay_subscription_verify_fallback_details", paymentStatus: payment.status || "missing", paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionIdPrefix: typeof providerSubscription?.id === "string" ? providerSubscription.id.slice(0, 8) : "missing", customerMatchesAttempt, customerEmailMatchSources: emailMatchSources, providerCustomerEmailDomain: emailDomain(providerCustomerEmail), attemptCustomerEmailDomain: emailDomain(attemptCustomerEmail), workspaceBillingEmailDomain: emailDomain(local.billing_email), ownerEmailDomain: emailDomain(local.owner_email), customerEmailMatchesWorkspace, customerRepairNeeded, fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "missing", expectedPlanCycle: local.billing_cycle, expectedPlanPeriod: expectedPeriod, planMatches, subscriptionMatches, customerMatches, paymentAmountMatches }));
       if (!planMatches || !subscriptionMatches || !customerMatches || !paymentAmountMatches) {
         const reason = !subscriptionMatches ? "subscription_status_or_id_mismatch" : !customerMatches ? "subscription_customer_mismatch" : !planMatches ? "plan_amount_or_cycle_mismatch" : "authorization_amount_mismatch";
         this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "rejected", reason, paymentStatus: payment.status, paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, fetchedSubscriptionStatus: providerSubscription?.status || "missing", fetchedSubscriptionCustomerMatches: customerMatches, fetchedPlanId: providerPlan?.id || "missing", fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanAmountPaise: expectedTotal, fetchedPlanPeriod: providerPlan?.period || "unknown", expectedPlanCycle: local.billing_cycle, expectedPeriod }));
         throw new UnauthorizedException("Razorpay payment, subscription, or plan does not match this workspace checkout.");
       }
-      if (customerRepairNeeded && customerEmailMatchesWorkspace) {
-        this.logger.log(JSON.stringify({ event: "razorpay_subscription_customer_repaired", result: "same_workspace_billing_email", providerCustomerIdPrefix: String(providerCustomerId).slice(0, 8) }));
+      if (customerRepairNeeded && emailMatchSources.length > 0) {
+        this.logger.log(JSON.stringify({ event: "razorpay_subscription_customer_repaired", result: "allowed_email_match", matchedEmailSources: emailMatchSources, providerCustomerIdPrefix: String(providerCustomerId).slice(0, 8), providerCustomerEmailDomain: emailDomain(providerCustomerEmail) }));
       }
       this.logger.warn(JSON.stringify({ event: "razorpay_subscription_verify_fallback", result: "accepted", signatureMismatch: !signatureValid, paymentStatus: payment.status, paymentAmountPaise, paymentSubscriptionIdPresent, paymentSubscriptionMatches, customerMatches, expectedPlanAmountPaise: expectedTotal, fetchedPlanAmountPaise: fetchedPlanAmount, expectedPlanCycle: local.billing_cycle, fetchedPlanPeriod: providerPlan.period, subscriptionStatus: providerSubscription.status }));
     }
