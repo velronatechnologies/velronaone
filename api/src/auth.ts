@@ -37,11 +37,13 @@ function requireJwtSecret(): string {
 }
 const secret = requireJwtSecret();
 const rateWindows = new Map<string, { count: number; resetAt: number }>();
+const loginFailureWindows = new Map<string, { count: number; lockedUntil: number; touchedAt: number }>();
 let rateLimitTouches = 0;
 function rateLimit(key: string, max: number, windowMs: number) {
   const now = Date.now();
   if (++rateLimitTouches % 256 === 0) {
     for (const [candidate, entry] of rateWindows) if (entry.resetAt <= now) rateWindows.delete(candidate);
+    for (const [candidate, entry] of loginFailureWindows) if (entry.lockedUntil <= now && entry.touchedAt < now - 30 * 60_000) loginFailureWindows.delete(candidate);
   }
   const current = rateWindows.get(key);
   if (!current || current.resetAt <= now) {
@@ -50,6 +52,21 @@ function rateLimit(key: string, max: number, windowMs: number) {
   }
   current.count += 1;
   if (current.count > max) throw new HttpException("Too many attempts. Please wait and try again.",429);
+}
+function loginLockKey(ip: string, email: string) {
+  return `login-failures:${ip}:${createHash("sha256").update(email).digest("hex")}`;
+}
+function assertLoginNotLocked(key: string) {
+  const entry = loginFailureWindows.get(key);
+  if (entry && entry.lockedUntil > Date.now()) throw new HttpException("Too many failed sign-in attempts. Please wait before trying again.", 429);
+}
+function recordLoginFailure(key: string) {
+  const now = Date.now();
+  const entry = loginFailureWindows.get(key) || { count: 0, lockedUntil: 0, touchedAt: now };
+  entry.count += 1;
+  entry.touchedAt = now;
+  if (entry.count >= 5) entry.lockedUntil = now + Math.min(30 * 60_000, 60_000 * 2 ** Math.min(entry.count - 5, 5));
+  loginFailureWindows.set(key, entry);
 }
 const hashInvite = (token: string) => createHash("sha256").update(token).digest("hex");
 
@@ -147,6 +164,7 @@ export class AuthGuard implements CanActivate {
     ) {
       throw new UnauthorizedException("Membership or license is inactive");
     }
+    rateLimit(`api-user:${claims.sub}:${claims.organizationId}`, 600, 60_000);
     const now = new Date();
     let subscriptionStatus = membership.subscription_status || (membership.status === "active" ? "active" : "trialing");
     const expiredTrial = subscriptionStatus === "trialing" && Boolean(membership.subscription_trial_ends_at && membership.subscription_trial_ends_at <= now);
@@ -388,6 +406,9 @@ export class AuthController {
   @Post("login")
   async login(@Req() req: Request, @Body() body: { email?: string; password?: string; organizationId?: string }) {
     rateLimit(`login:${req.ip}`, 12, 15 * 60 * 1000);
+    const email = body.email?.trim().toLowerCase() || "";
+    const failureKey = loginLockKey(req.ip || "unknown", email);
+    assertLoginNotLocked(failureKey);
     const result = await query<{
       id: string;
       password_hash: string;
@@ -398,7 +419,7 @@ export class AuthController {
       SELECT u.id,u.password_hash,u.session_version,m.organization_id FROM core.users u
       JOIN core.memberships m ON m.user_id = u.id WHERE u.email = $1 AND m.is_active AND ($2::uuid IS NULL OR m.organization_id=$2)
       ORDER BY m.organization_id LIMIT 1`,
-      [body.email?.trim().toLowerCase(), body.organizationId || null],
+      [email, body.organizationId || null],
     );
     const user = result.rows[0];
     if (
@@ -406,7 +427,11 @@ export class AuthController {
       !body.password ||
       !(await verifyPassword(body.password, user.password_hash))
     )
-      throw new UnauthorizedException("Invalid credentials");
+      {
+        recordLoginFailure(failureKey);
+        throw new UnauthorizedException("Invalid credentials");
+      }
+    loginFailureWindows.delete(failureKey);
     return {
       userId: user.id,
       organizationId: user.organization_id,

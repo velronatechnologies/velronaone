@@ -23,6 +23,7 @@ import { PosController } from "./pos";
 import { MoneyController } from "./money";
 import { BranchesController } from "./branches";
 import { query } from "./db";
+import { scrubSentryEvent } from "./sentry-scrub";
 import { RazorpayWebhookController, SubscriptionController } from "./subscriptions";
 import {
   PlatformOrganizationController,
@@ -36,15 +37,8 @@ if (sentryDsn) {
   Sentry.init({
     dsn: sentryDsn,
     environment: process.env.NODE_ENV || "production",
-    beforeSend(event) {
-      // Keep stack frames for debugging while excluding request/customer data.
-      event.user = undefined;
-      event.request = undefined;
-      event.breadcrumbs = [];
-      event.extra = undefined;
-      event.contexts = {};
-      event.transaction = "API exception";
-      for (const exception of event.exception?.values || []) exception.value = "Unhandled API error";
+    beforeSend: (event) => {
+      scrubSentryEvent(event);
       return event;
     },
   });

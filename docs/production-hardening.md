@@ -8,12 +8,30 @@ endpoint. Configure `EMAIL_PROVIDER_API_KEY` and `EMAIL_FROM` on the API service
 the Resend endpoint. Provider delivery failures log only the workflow category,
 reason, and HTTP status; they never log recipients, message bodies, links, or
 tokens. Password reset requests always return the same public message for
-existing and unknown accounts.
+existing and unknown accounts. Passwords use scrypt with a random 16-byte salt.
+JWTs expire after 12 hours. Membership deactivation and password reset bump a
+database session version checked on every protected request, invalidating
+existing JWTs immediately. There is no refresh-token rotation; users sign in
+again after expiry.
+
+Application rate limits are process-local: login is limited by IP, repeated
+failed credentials are locked for one minute after five failures and the delay
+doubles to a 30-minute cap, reset/invite/billing endpoints have their own
+windows, and authenticated API calls are capped per user/workspace. Cloudflare
+rate limits are still needed for distributed traffic and requests that never
+reach the application. They also complement app lockout if the service is
+scaled to multiple instances.
 
 Set `SENTRY_DSN` on the API service to enable sanitized error reporting. The
 integration excludes request, user, breadcrumb, and extra fields, and replaces
-exception messages before sending. Configure a 60-second uptime check for
+tags and event messages too. Configure a 60-second uptime check for
 `/health`; it executes a database connectivity query.
+
+To send a harmless synthetic event from the Render API shell after setting
+`SENTRY_DSN`, run `node scripts/sentry-smoke.cjs` from the `api` directory.
+The event contains only the text “Velrona One synthetic monitoring check” and
+uses the same scrubber as the API. Confirm it appears in the configured Sentry
+project, then remove or retain it as a clearly synthetic event.
 
 ## Live smoke check
 
