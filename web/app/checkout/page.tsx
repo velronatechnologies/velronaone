@@ -55,12 +55,12 @@ export default function CheckoutPage() {
       if (!currentQuote?.configured) { setMessage("Payments are not configured yet. Please contact your workspace owner."); return; }
       if (!currentQuote.taxStateConfigured) { setMessage("Subscription tax location is not configured yet. Please contact Velrona support."); return; }
       if (!window.Razorpay) throw new Error("Secure checkout is still loading. Please try again.");
-      const created = await api<{ configured: boolean; scheduled?: boolean; alreadyActive?: boolean; message?: string; keyId?: string; subscriptionId?: string; quote?: Quote }>("/billing/checkout", "POST", { plan, cycle });
+      const created = await api<{ configured: boolean; scheduled?: boolean; alreadyActive?: boolean; message?: string; keyId?: string; subscriptionId?: string; customerEmail?: string; quote?: Quote }>("/billing/checkout", "POST", { plan, cycle });
       if (!created.configured) { setMessage(created.message || "Payments are not configured yet."); return; }
       if (created.scheduled) { setMessage(created.message || "Plan change scheduled for the next billing cycle."); return; }
       if (created.alreadyActive) { setMessage(created.message || "This plan is already active."); return; }
       if (!created.keyId || !created.subscriptionId) throw new Error("Razorpay did not return a checkout subscription.");
-      const checkout = new window.Razorpay({ key: created.keyId, subscription_id: created.subscriptionId, name: "Velrona One", description: `${plan.replace("_", " ")} workspace subscription`, prefill: {}, theme: { color: "#246bdb" }, handler: async (response: Record<string, string>) => {
+      const checkout = new window.Razorpay({ key: created.keyId, subscription_id: created.subscriptionId, name: "Velrona One", description: `${plan.replace("_", " ")} workspace subscription`, prefill: created.customerEmail ? { email: created.customerEmail } : {}, theme: { color: "#246bdb" }, handler: async (response: Record<string, string>) => {
         const verification = { razorpay_payment_id: response.razorpay_payment_id, razorpay_subscription_id: response.razorpay_subscription_id, razorpay_signature: response.razorpay_signature, razorpay_key_id: created.keyId };
         try {
           if (!verification.razorpay_payment_id || !verification.razorpay_subscription_id || !verification.razorpay_signature) throw new Error("Razorpay did not return all subscription verification fields.");
